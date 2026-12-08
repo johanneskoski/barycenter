@@ -6,22 +6,27 @@ New transcript lines are copied unchanged into
     <state_dir>/buffer/<session>/<YYYY-MM-DD>.jsonl
 
 Lines older than retention_hours are not copied, and day files that have not changed for
-longer than that are deleted. At PreCompact a marker line is added, so the watch knows
-where each compaction window ends. The time of the human's latest own message is written
-to <state_dir>/last_human.txt, which wake-up routines can read.
+longer than that are deleted, so a line stays seven to eight days with the default. Cleanup
+happens only when a hook runs. At PreCompact a marker line is added, so later tools can tell
+where each compaction happened. The time of the human's latest own message is written to
+<state_dir>/last_human.txt, which a scheduled wake-up can read.
 
-The buffer is private. Keep it out of repositories and away from helper agents.
+The buffer is private: everything in the transcript, tool output included, is copied, so it
+can hold anything a tool printed. Keep it out of repositories and away from helper agents.
 The hook never writes to stdout and never fails: errors go to <state_dir>/errors.log.
 """
 import datetime
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 
 from . import config
 from .transcript import human_text
+
+SESSION = re.compile(r'[A-Za-z0-9_-]{1,64}')
 
 
 def _stamp(obj):
@@ -38,20 +43,17 @@ def _line_id(obj, line):
     return obj.get('uuid') or hashlib.sha1(line.encode('utf-8')).hexdigest()
 
 
-def log_error(cfg, message):
-    try:
-        config.private_dir(cfg['state_dir'])
-        with open(os.path.join(cfg['state_dir'], 'errors.log'), 'a', encoding='utf-8') as f:
-            f.write(f'{datetime.datetime.now().isoformat(timespec="seconds")} buffer: {message}\n')
-    except OSError:
-        pass
+def session_name(value):
+    """A safe folder name for the session: Claude Code's id, or 'unknown'."""
+    value = str(value or '')
+    return value if SESSION.fullmatch(value) else 'unknown'
 
 
 def run(data, cfg, now=None):
     now = now or time.time()
     tz = config.timezone(cfg)
     path = data.get('transcript_path')
-    session = os.path.basename(str(data.get('session_id') or 'unknown')) or 'unknown'
+    session = session_name(data.get('session_id'))
     if not path or not os.path.exists(path):
         return
     root = config.private_dir(os.path.join(cfg['state_dir'], 'buffer'))
@@ -130,7 +132,7 @@ def run(data, cfg, now=None):
     # Retention: day files in every session folder that have not changed within the retention time.
     for name in os.listdir(root):
         sub = os.path.join(root, name)
-        if not os.path.isdir(sub):
+        if not os.path.isdir(sub) or os.path.islink(sub):
             continue
         for file in os.listdir(sub):
             if file.endswith('.jsonl'):
@@ -140,10 +142,13 @@ def run(data, cfg, now=None):
 
 
 def main():
-    cfg = config.load()
+    cfg = None
     try:
+        cfg = config.load()
+        config.warn_once(cfg, 'buffer')
         raw = sys.stdin.read()
-        run(json.loads(raw) if raw.strip() else {}, cfg)
+        data = json.loads(raw) if raw.strip() else {}
+        run(data if isinstance(data, dict) else {}, cfg)
     except Exception as e:   # a hook must never fail
-        log_error(cfg, f'{type(e).__name__}: {e}')
+        config.log_error(cfg or config.load(), 'buffer', f'{type(e).__name__}: {e}')
     return 0

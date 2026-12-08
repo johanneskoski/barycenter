@@ -32,9 +32,10 @@ def stop(ts, uid):
     return {'type': 'system', 'subtype': 'stop_hook_summary', 'timestamp': ts, 'uuid': uid}
 
 
-def queued(t, ts, uid):
-    return {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': t, 'origin': {'kind': 'human'}},
-            'timestamp': ts, 'uuid': uid}
+def queued(t, ts, uid, **extra):
+    """A message sent while Claude was working. As in real transcripts, its files sit inside the attachment."""
+    attachment = {'type': 'queued_command', 'prompt': t, 'origin': {'kind': 'human'}, **extra}
+    return {'type': 'attachment', 'attachment': attachment, 'timestamp': ts, 'uuid': uid}
 
 
 def write_jsonl(path, objects):

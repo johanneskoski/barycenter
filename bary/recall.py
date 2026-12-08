@@ -17,8 +17,10 @@ in the den. A file is named only when several rare words or one rare name match 
 long files are weighted down, because they match almost anything.
 
 The hook names at most max_files files with one matching line each, and says nothing when
-the matches are weak. The index and a log of cue words (never the messages) live in
-<state_dir>/recall/. Create the file <state_dir>/recall/OFF to pause the hook.
+the matches are weak. Messages shorter than min_message_chars, and messages that start with
+"[" or "<", are skipped. The index (every distinct word of every file it reads) and a log
+of cue words, never the messages, live in <state_dir>/recall/. Create the file
+<state_dir>/recall/OFF to pause the hook.
 """
 import bisect
 import datetime
@@ -54,8 +56,13 @@ pian vähän hyvää kivaa
 '''.split())
 
 
-def hints(text, stopwords, stop_prefixes=()):
-    """Cue prefixes from a message: {prefix: is_name}."""
+class SettingsError(Exception):
+    pass
+
+
+def hints(text, stopwords, stop_prefixes=(), words=None):
+    """Cue prefixes from a message: {prefix: is_name}. If words is a dict, it receives
+    {prefix: the message's own word}, for showing which words matched."""
     found = {}
     for match in WORD.finditer(text):
         before = text[:match.start()].rstrip()
@@ -65,20 +72,38 @@ def hints(text, stopwords, stop_prefixes=()):
             if not part or low in stopwords or low.isdigit() or (stop_prefixes and low.startswith(stop_prefixes)):
                 continue
             if part.isupper() and len(part) >= 3:
-                found[low] = True
+                key, name = low, True
             elif part[0].isupper() and len(part) >= 4 and not (sentence_start and i == 0):
-                found[low[:max(4, len(low) - 2)]] = True
+                key, name = low[:max(4, len(low) - 2)], True
             elif len(part) >= 6:
-                found.setdefault(low[:max(5, int(len(low) * 0.7))], False)
+                key, name = low[:max(5, int(len(low) * 0.7))], False
+            else:
+                continue
+            found[key] = found.get(key, False) or name
+            if words is not None:
+                words.setdefault(key, low)
     return found
 
 
+def exclusion(cfg):
+    pattern = cfg['recall'].get('exclude_path_pattern')
+    if not pattern:
+        return None
+    try:
+        return re.compile(pattern, re.I)
+    except re.error as e:
+        # Reading files the user meant to exclude would be worse than reading nothing.
+        raise SettingsError(f'recall.exclude_path_pattern is not a valid regular expression ({e})')
+
+
 def den_files(cfg):
+    """(relative path with '/', full path) for every file recall may read."""
     den, rc = cfg['den'], cfg['recall']
     if not den or not os.path.isdir(den):
         return
+    real_den = os.path.realpath(den)
     exclude = set(rc.get('exclude_dirs') or ())
-    pattern = re.compile(rc['exclude_path_pattern'], re.I) if rc.get('exclude_path_pattern') else None
+    pattern = exclusion(cfg)
     extensions = tuple(rc.get('extensions') or ('.md',))
     for root, dirs, files in os.walk(den):
         dirs[:] = sorted(d for d in dirs if d not in exclude)
@@ -86,20 +111,30 @@ def den_files(cfg):
             if not name.endswith(extensions):
                 continue
             full = os.path.join(root, name)
-            rel = os.path.relpath(full, den)
+            # A linked file could lead outside the den or past the exclusions.
+            if os.path.islink(full) or not os.path.realpath(full).startswith(real_den + os.sep):
+                continue
+            rel = os.path.relpath(full, den).replace(os.sep, '/')
             if pattern and pattern.search(rel):
                 continue
             yield rel, full
 
 
+def _valid(entry):
+    return (isinstance(entry, list) and len(entry) == 2 and isinstance(entry[0], (int, float))
+            and isinstance(entry[1], list))
+
+
 def index(cfg):
-    """Words per den file. Only changed files are read again."""
+    """Words per den file. Only changed files are read again. A damaged index is rebuilt."""
     home = config.private_dir(os.path.join(cfg['state_dir'], 'recall'))
     path = os.path.join(home, 'index.json')
     try:
         with open(path, encoding='utf-8') as f:
             old = json.load(f)
     except (OSError, ValueError):
+        old = {}
+    if not isinstance(old, dict):
         old = {}
     new, changed = {}, False
     for rel, full in den_files(cfg):
@@ -109,8 +144,9 @@ def index(cfg):
                 continue
         except OSError:
             continue
-        if rel in old and old[rel][0] == mtime:
-            new[rel] = old[rel]
+        entry = old.get(rel)
+        if _valid(entry) and entry[0] == mtime:
+            new[rel] = entry
             continue
         try:
             with open(full, encoding='utf-8', errors='ignore') as f:
@@ -119,19 +155,27 @@ def index(cfg):
             continue
         new[rel] = [mtime, words]
         changed = True
-    if changed or len(new) != len(old):
+    if changed or set(new) != set(old):
         config.write_private(path, json.dumps(new, ensure_ascii=False))
     return {rel: value[1] for rel, value in new.items()}
 
 
 def search(text, cfg, limit=None, skip=lambda rel: False):
-    """Best matching files: a list of (score, path, matched cues, line), and the rarity of each cue."""
+    """Best matching files and some facts about the search.
+
+    Returns (results, info). results is a list of (score, path, words, line), where words are
+    the message's own words that matched, rarest first. info has 'files' (how many den files were searched),
+    'rarity' (each cue's rarity) and 'cues'.
+    """
     rc = cfg['recall']
     stop = STOPWORDS | {w.lower() for w in rc.get('stopwords') or ()}
-    cue = hints(text, stop, tuple(rc.get('stop_prefixes') or ()))
-    if not cue:
-        return [], {}
+    said = {}
+    cue = hints(text, stop, tuple(rc.get('stop_prefixes') or ()), said)
     files = {rel: words for rel, words in index(cfg).items() if not skip(rel)}
+    info = {'files': len(files), 'rarity': {}, 'cues': cue}
+    n = len(files)
+    if not cue or n < MIN_FILES:
+        return [], info
     vocab = {}
     for rel, words in files.items():
         for w in words:
@@ -144,10 +188,8 @@ def search(text, cfg, limit=None, skip=lambda rel: False):
             matched.update(vocab[keys[i]])
             i += 1
         hits[c] = matched
-    n = len(files)
-    if n < MIN_FILES:
-        return [], {}
     rarity = {c: math.log((n + 1) / (len(hits[c]) + 1)) for c in cue}
+    info['rarity'] = rarity
     # The thresholds were tuned on a den of about a thousand files, and a small den cannot
     # reach them. So in a small den an ordinary word counts as rare only when it is in a
     # single file, and a name when it is in at most two.
@@ -185,8 +227,21 @@ def search(text, cfg, limit=None, skip=lambda rel: False):
                         break
         except OSError:
             pass
-        results.append((score, rel, sorted(cues, key=lambda c: -rarity[c]), line[:140]))
-    return results, rarity
+        words = [said.get(c, c) for c in sorted(cues, key=lambda c: -rarity[c])]   # the message's own words
+        results.append((score, rel, words, line[:140]))
+    return results, info
+
+
+def skip_globs(cfg):
+    now = datetime.datetime.now(config.timezone(cfg))
+    values = {'{today}': now.strftime('%Y-%m-%d'), '{year}': str(now.year),
+              '{month}': str(now.month), '{day}': str(now.day)}
+    globs = []
+    for g in cfg['recall'].get('skip_globs') or ():
+        for key, value in values.items():
+            g = g.replace(key, value)
+        globs.append(g)
+    return lambda rel: any(fnmatch.fnmatchcase(rel, g) for g in globs)
 
 
 def hook(cfg, stdin=None):
@@ -198,7 +253,8 @@ def hook(cfg, stdin=None):
         data = json.load(stdin or sys.stdin)
     except (ValueError, OSError):
         return ''
-    message = data.get('prompt') or ''
+    message = data.get('prompt') if isinstance(data, dict) else ''
+    message = message if isinstance(message, str) else ''
     # notifications and scheduled wake-ups are not the human's words
     if 'SYSTEM NOTIFICATION' in message or '<task-notification>' in message:
         return ''
@@ -208,43 +264,55 @@ def hook(cfg, stdin=None):
     message = SYSTEM_TAGS.sub(' ', message).strip()
     if len(message) < int(rc.get('min_message_chars', 25)) or message.startswith(('[', '<')):
         return ''
-    now = datetime.datetime.now(config.timezone(cfg))
-    globs = [g.replace('{today}', now.strftime('%Y-%m-%d')) for g in rc.get('skip_globs') or ()]
-    globs = [now.strftime(g) if '%' in g else g for g in globs]   # other date formats, e.g. %-d.%-m
-    results, rarity = search(message, cfg, skip=lambda rel: any(fnmatch.fnmatch(rel, g) for g in globs))
+    results, info = search(message, cfg, skip=skip_globs(cfg))
     try:
-        config.private_dir(home)
-        fd = os.open(os.path.join(home, 'log.jsonl'), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, 'a', encoding='utf-8') as f:
-            f.write(json.dumps({'time': datetime.datetime.now().isoformat(timespec='seconds'),
-                                'cues': sorted(rarity, key=rarity.get, reverse=True)[:8],
-                                'files': [r[1] for r in results]}, ensure_ascii=False) + '\n')
+        rarity = info['rarity']
+        config.append_private(os.path.join(home, 'log.jsonl'), json.dumps({
+            'time': datetime.datetime.now().isoformat(timespec='seconds'),
+            'cues': sorted(rarity, key=rarity.get, reverse=True)[:8],
+            'files': [r[1] for r in results]}, ensure_ascii=False) + '\n')
     except OSError:
         pass
     if not results:
         return ''
     lines = [rc['header']]
-    for _, rel, cues, line in results:
-        lines.append(f'- {rel} ({", ".join(cues[:4])}): {line}')
+    for _, rel, words, line in results:
+        lines.append(f'- {rel} ({", ".join(words[:4])}): {line}')
     return '\n'.join(lines)
 
 
 def main(args):
-    cfg = config.load()
     if '--hook' in args:
+        cfg = None
         try:
+            cfg = config.load()
+            config.warn_once(cfg, 'recall')
             out = hook(cfg)
             if out:
                 print(out)
-        except Exception:
-            pass   # a hook must never fail
+        except Exception as e:   # a hook must never fail, but it must not die silently either
+            config.log_error(cfg or config.load(), 'recall', f'{type(e).__name__}: {e}')
         return 0
+    cfg = config.load()
+    for warning in cfg['_warnings']:
+        print(f'Barycenter settings: {warning}', file=sys.stderr)
+    if not cfg['den']:
+        print('Recall: set "den" in your settings first.', file=sys.stderr)
+        return 2
     text = ' '.join(a for a in args if not a.startswith('--'))
-    results, rarity = search(text, cfg, 8 if '--all' in args else None)
+    try:
+        results, info = search(text, cfg, 8 if '--all' in args else None, skip=skip_globs(cfg))
+    except SettingsError as e:
+        print(f'Recall: {e}', file=sys.stderr)
+        return 2
+    if info['files'] < MIN_FILES:
+        print(f'Recall: your den has {info["files"]} files recall can read; it starts at {MIN_FILES}.')
+        return 0
+    rarity = info['rarity']
     if '--all' in args:
         print('cues:', ', '.join(f'{c} {rarity[c]:.1f}' for c in sorted(rarity, key=rarity.get, reverse=True)))
     if not results:
         print('Recall: no matches.')
-    for score, rel, cues, line in results:
-        print(f'- {rel} ({score:.1f}; {", ".join(cues)}): {line}')
+    for score, rel, words, line in results:
+        print(f'- {rel} ({score:.1f}; {", ".join(words)}): {line}')
     return 0

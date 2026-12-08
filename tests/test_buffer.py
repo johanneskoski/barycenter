@@ -71,6 +71,22 @@ class Buffer(unittest.TestCase):
         buffer.run(self.data, self.t.cfg)
         self.assertFalse(os.path.exists(old_file))
 
+    def test_everything_in_the_state_folder_is_private(self):
+        buffer.run(dict(self.data, hook_event_name='PreCompact'), self.t.cfg)
+        from bary import config
+        config.log_error(self.t.cfg, 'test', 'an error')
+        for root, dirs, files in os.walk(self.t.cfg['state_dir']):
+            for d in dirs:
+                self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, d)).st_mode), 0o700, d)
+            for name in files:
+                self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, name)).st_mode), 0o600, name)
+
+    def test_session_names_are_safe(self):
+        self.assertEqual(buffer.session_name('3f1c0a2e-6d1b-4d7e-9a77-1c2b3d4e5f60'),
+                         '3f1c0a2e-6d1b-4d7e-9a77-1c2b3d4e5f60')
+        for bad in ('..', '.', '../x', 'a/b', '', None, 'x' * 65):
+            self.assertEqual(buffer.session_name(bad), 'unknown')
+
     def test_missing_transcript_is_quiet(self):
         buffer.run({'transcript_path': self.t.path('nope.jsonl')}, self.t.cfg)
         self.assertFalse(os.path.exists(os.path.join(self.t.cfg['state_dir'], 'buffer')))

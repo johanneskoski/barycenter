@@ -7,20 +7,25 @@ read prints both voices word for word for a time range (in your timezone).
 
 quotes checks that the words you put in someone's mouth are really theirs. A summary
 quietly corrects typos and smooths wording, so a quote copied from a summary is not a
-quote. For every quoted passage in the files, quotes looks for it in the human's own
-messages in the buffer. By default it checks passages with a cue before them, such as
-the human's name or a verb like "wrote" or "said" within 80 characters; --all checks
-every pair of quotation marks. "...", "…" and "– –" split a quote into pieces, and each
-piece must be found. Case, spacing, curly quotes and a final full stop are ignored.
-Typos are not: a quote keeps them.
+quote. By default it checks passages in double quotation marks ("…" or “…”) that have a
+cue within 80 characters before or after them: the human's name, or a verb like "wrote",
+"said" or "asked". --all checks every such passage of at least six characters. Each passage
+is looked up, word for word, in the human's own messages (--both adds Claude's). "...", "…"
+and "– –" split a quote into pieces, and each piece must be found. Case, spacing, curly
+quotes and a final full stop are ignored. Typos are not: a quote keeps them.
 
-The buffer text stays in memory and is never written anywhere. quotes exits with 1 when
-a quote was not found, so it can run before a commit.
+Not checked: single quotation marks, «guillemets», quotes that run over two lines, and lines
+with an odd number of double quotation marks. Those lines are counted and reported.
+
+The buffer text stays in memory and is never written anywhere. quotes exits with 1 when a
+quote was not found and with 2 when there was nothing to search, so it can run before a commit.
 """
+import argparse
 import datetime
 import glob
 import os
 import re
+import sys
 import unicodedata
 
 from . import config
@@ -65,38 +70,58 @@ def normalise(text):
     return re.sub(r'\s+', ' ', text).lower().strip().rstrip('.!?,')
 
 
-def cue_pattern(cfg):
+def cue_patterns(cfg):
     words = CUE_WORDS + [re.escape(cfg['names'].get('human') or 'Human')]
     words += list((cfg.get('quotes') or {}).get('cues') or ())
-    return re.compile(r'(?<![^\W_])(?:' + '|'.join(words) + r')[^"]{0,80}$')
+    alternatives = '|'.join(words)
+    before = re.compile(r'(?<![^\W_])(?:' + alternatives + r')[^"]{0,80}$')
+    after = re.compile(r'^[^"]{0,80}?(?<![^\W_])(?:' + alternatives + r')(?![^\W_])')
+    return before, after
+
+
+def found_in(piece, corpus):
+    """Whole words of the piece appear, in order, inside one message."""
+    pattern = re.compile(r'(?<![^\W_])' + re.escape(normalise(piece)) + r'(?![^\W_])')
+    return any(pattern.search(message) for message in corpus)
 
 
 def check(paths, corpus, cfg, every=False):
-    """Quotes not found in the corpus: a list of (path, line number, quote), and the number checked."""
-    cue = cue_pattern(cfg)
-    missing, checked = [], 0
+    """Check quotes against corpus, a list of normalised messages.
+
+    Returns (missing, checked, skipped): missing is a list of (path, line number, quote),
+    and skipped a list of (path, line number) for lines with unbalanced quotation marks.
+    """
+    before, after = cue_patterns(cfg)
+    missing, skipped, checked = [], [], 0
     for path in paths:
         with open(path, encoding='utf-8') as f:
             for number, line in enumerate(f, 1):
                 line = line.replace('“', '"').replace('”', '"')
                 if line.count('"') % 2:
+                    skipped.append((path, number))
                     continue
                 for match in QUOTE.finditer(line):
-                    if not every and not cue.search(line[:match.start()]):
+                    if not every and not (before.search(line[:match.start()])
+                                          or after.search(line[match.end():])):
                         continue
                     checked += 1
                     pieces = [p for p in PIECES.split(match.group(1)) if p.strip()]
-                    if not all(normalise(p) in corpus for p in pieces):
+                    if not all(found_in(p, corpus) for p in pieces):
                         missing.append((path, number, match.group(1)))
-    return missing, checked
+    return missing, checked, skipped
 
 
 def header(who, at, cfg):
     return f'### {cfg["names"].get(who, who)}, {at.strftime("%Y-%m-%d %H:%M") if at else "time unknown"}'
 
 
+def _settings(cfg):
+    for warning in cfg.get('_warnings') or ():
+        print(f'Barycenter settings: {warning}', file=sys.stderr)
+
+
 def main_read(args, cfg):
-    import argparse
+    _settings(cfg)
     p = argparse.ArgumentParser(prog='barycenter.py read')
     p.add_argument('--since', required=True)
     p.add_argument('--until')
@@ -105,6 +130,7 @@ def main_read(args, cfg):
     a = p.parse_args(args)
     tz = config.timezone(cfg)
     found = collect(cfg, parse_time(a.since, tz), parse_time(a.until, tz) if a.until else None)
+    shown = 0
     for who, at, text in found:
         if a.who and who != a.who:
             continue
@@ -113,23 +139,33 @@ def main_read(args, cfg):
         print(header(who, at, cfg))
         print(text)
         print()
+        shown += 1
+    if not shown:
+        print('No messages in the buffer for that range.', file=sys.stderr)
     return 0
 
 
 def main_quotes(args, cfg):
-    import argparse
+    _settings(cfg)
     p = argparse.ArgumentParser(prog='barycenter.py quotes')
     p.add_argument('files', nargs='+')
     p.add_argument('--since', required=True)
     p.add_argument('--until')
-    p.add_argument('--all', action='store_true', help='check every pair of quotation marks')
+    p.add_argument('--all', action='store_true', help='check every quoted passage, cue or not')
     p.add_argument('--both', action='store_true', help="also search Claude's messages")
     a = p.parse_args(args)
     tz = config.timezone(cfg)
     found = collect(cfg, parse_time(a.since, tz), parse_time(a.until, tz) if a.until else None)
-    corpus = normalise(' \n '.join(t for who, _, t in found if a.both or who == 'human'))
-    missing, checked = check(a.files, corpus, cfg, a.all)
+    corpus = [normalise(t) for who, _, t in found if a.both or who == 'human']
+    print(f'Searched {len(corpus)} messages from the buffer.')
+    if not corpus:
+        print('Nothing to search: check --since, the timezone setting and that the buffer hook has run.',
+              file=sys.stderr)
+        return 2
+    missing, checked, skipped = check(a.files, corpus, cfg, a.all)
     for path, number, quote in missing:
         print(f'{path}:{number}: {quote[:160]}')
-    print(f'{checked} quotes checked, {len(missing)} not found in the buffer.')
+    for path, number in skipped:
+        print(f'{path}:{number}: skipped, unbalanced quotation marks')
+    print(f'{checked} quotes checked, {len(missing)} not found in the buffer, {len(skipped)} lines skipped.')
     return 1 if missing else 0

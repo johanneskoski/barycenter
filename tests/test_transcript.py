@@ -18,6 +18,18 @@ class HumanText(unittest.TestCase):
     def test_only_reminder_is_not_a_message(self):
         self.assertIsNone(human_text(user('<system-reminder>internal</system-reminder>', 't', 'u')))
 
+    def test_a_message_may_start_with_angle_bracket(self):
+        self.assertEqual(human_text(user('<3 thank you so much', 't', 'u')), '<3 thank you so much')
+        self.assertEqual(human_text(user('<div>pasted html</div>', 't', 'u')), '<div>pasted html</div>')
+
+    def test_slash_command_lines_are_not_messages(self):
+        self.assertIsNone(human_text(user('<command-name>/clear</command-name>', 't', 'u')))
+        self.assertIsNone(human_text(user('<local-command-stdout>done</local-command-stdout>', 't', 'u')))
+
+    def test_origin_other_than_human_is_not_the_human(self):
+        self.assertIsNone(human_text(user('Task finished', 't', 'u', origin={'kind': 'task-notification'})))
+        self.assertEqual(human_text(user('Hello', 't', 'u', origin={'kind': 'human'})), 'Hello')
+
     def test_tool_results_meta_and_summary_are_not_messages(self):
         self.assertIsNone(human_text(tool_result('t', 'u')))
         self.assertIsNone(human_text(user('meta', 't', 'u', isMeta=True)))
@@ -64,6 +76,12 @@ class Messages(unittest.TestCase):
                  savedFiles=[{'path': '/tmp/photo.png'}])
         (who, _, t), = messages([o], TZ)
         self.assertEqual(t, 'A photo\n[1 image]\nImage: /tmp/photo.png')
+
+    def test_image_paths_of_a_mid_turn_message(self):
+        o = queued([{'type': 'image'}, {'type': 'image'}], '2026-12-08T06:00:00Z', 'q1',
+                   savedFiles=[{'path': '/tmp/a.png'}, {'path': '/tmp/b.png'}])
+        (who, _, t), = messages([o], TZ)
+        self.assertEqual(t, '[2 images]\nImage: /tmp/a.png\nImage: /tmp/b.png')
 
     def test_duplicates_are_removed(self):
         o = user('Same words', '2026-12-08T06:00:00Z', 'u1')

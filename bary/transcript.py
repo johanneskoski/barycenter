@@ -15,6 +15,10 @@ import json
 import re
 
 SYSTEM_TAGS = re.compile(r'<(system-reminder|task-notification|artifact-view-context)[^>]*>.*?</\1>', re.S)
+# Lines Claude Code itself writes into the user's turn, such as slash commands and their output.
+# A human message that merely starts with "<" (like "<3") is still the human's.
+MACHINE_TAG = re.compile(r'<(command-[\w-]+|local-command-[\w-]+|bash-[\w-]+|task-notification|system-reminder'
+                         r'|user-memory[\w-]*|persisted-output|artifact-view-context)[\s>/]')
 INTERRUPTED = '[Request interrupted by user]'
 IMAGE_MARK = re.compile(r'\[(\d+) images?\]$')
 
@@ -55,12 +59,16 @@ def human_text(obj, skip_prefixes=()):
           or obj.get('isCompactSummary')):
         return None
     else:
+        origin = obj.get('origin')
+        # Newer transcripts say who started the turn. Notifications and scheduled tasks are not the human.
+        if isinstance(origin, dict) and origin.get('kind') not in (None, 'human'):
+            return None
         content = (obj.get('message') or {}).get('content')
     text = '\n'.join(SYSTEM_TAGS.sub('', t or '').strip() for t in _texts(content)).strip()
     images = _images(content)
     if images:
         text = (text + '\n' if text else '') + f'[{images} image{"s" if images > 1 else ""}]'
-    if not text or text.startswith('<') or text == INTERRUPTED:
+    if not text or MACHINE_TAG.match(text) or text == INTERRUPTED:
         return None
     if skip_prefixes and text.startswith(tuple(skip_prefixes)):
         return None
@@ -129,7 +137,10 @@ def messages(objects, tz, skip_prefixes=()):
             found.append(('human', when(obj, tz), text))
             mark = IMAGE_MARK.search(text)
             image_msg, images_left = (len(found) - 1, int(mark.group(1))) if mark else (None, 0)
-            attach_paths([s.get('path') for s in (obj.get('savedFiles') or []) if isinstance(s, dict)])
+            # A message sent mid-turn keeps its saved files inside the attachment.
+            saved = (obj.get('savedFiles') or attachment.get('savedFiles') or [])
+            attach_paths([s.get('path') for s in saved if isinstance(s, dict)]
+                         + list(attachment.get('inlinedImagePaths') or []))
             continue
         if obj.get('type') != 'assistant':
             continue
