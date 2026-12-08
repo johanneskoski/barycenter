@@ -304,6 +304,57 @@ class LanguageGuardTest(unittest.TestCase):
         self.assertEqual(self.reply(english), '')
 
 
+class BatchGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.t = TempState()
+        self.cfg = self.t.cfg
+        self.cfg['guards']['batch']['wait_seconds'] = 0.0
+        self.path = self.t.path('transcript.jsonl')
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def write(self, messages):
+        """messages: (message id, [(call id, name, input)]). Each call is a line of its own, as in real transcripts."""
+        lines = []
+        for message_id, calls in messages:
+            for call_id, name, tool_input in calls:
+                lines.append({'type': 'assistant', 'message': {'id': message_id, 'role': 'assistant', 'content': [
+                    {'type': 'tool_use', 'id': call_id, 'name': name, 'input': tool_input}]}})
+        write_jsonl(self.path, lines)
+
+    def check(self, call_id, name, tool_input):
+        return guards.check_batch({'tool_name': name, 'tool_input': tool_input, 'tool_use_id': call_id,
+                                   'transcript_path': self.path}, self.cfg)
+
+    def test_two_edits_to_one_file_in_one_batch(self):
+        first = {'file_path': '/den/notes.md', 'old_string': 'a', 'new_string': 'b'}
+        second = {'file_path': '/den/notes.md', 'old_string': 'c', 'new_string': 'd'}
+        self.write([('m1', [('t1', 'Edit', first), ('t2', 'Edit', second)])])
+        self.assertEqual(self.check('t1', 'Edit', first)[0], 0)
+        code, message, _ = self.check('t2', 'Edit', second)
+        self.assertEqual(code, 2)
+        self.assertIn('/den/notes.md', message)
+
+    def test_a_commit_next_to_an_edit(self):
+        edit = {'file_path': '/den/notes.md', 'old_string': 'a', 'new_string': 'b'}
+        commit = {'command': 'cd /den && git commit -am "notes"'}
+        self.write([('m1', [('t1', 'Edit', edit), ('t2', 'Bash', commit)])])
+        self.assertEqual(self.check('t2', 'Bash', commit)[0], 2)
+
+    def test_independent_calls_and_later_batches_pass(self):
+        a, b, ls = {'file_path': '/den/a.md', 'content': 'x'}, {'file_path': '/den/b.md', 'content': 'y'}, {'command': 'ls'}
+        later = {'file_path': '/den/a.md', 'old_string': 'x', 'new_string': 'z'}
+        self.write([('m1', [('t1', 'Write', a), ('t2', 'Write', b), ('t3', 'Bash', ls)]), ('m2', [('t4', 'Edit', later)])])
+        for call_id, name, tool_input in [('t2', 'Write', b), ('t3', 'Bash', ls), ('t4', 'Edit', later)]:
+            with self.subTest(call=call_id):
+                self.assertEqual(self.check(call_id, name, tool_input)[0], 0)
+
+    def test_a_call_not_yet_in_the_transcript_passes(self):
+        self.write([('m1', [('t1', 'Edit', {'file_path': '/den/a.md'})])])
+        self.assertEqual(self.check('t9', 'Edit', {'file_path': '/den/a.md'})[0], 0)
+
+
 class CommandLineTest(unittest.TestCase):
     def test_unknown_guard_does_not_stop_anything(self):
         self.assertEqual(guards.main(['tiem']), 1)

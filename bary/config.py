@@ -107,6 +107,11 @@ DEFAULTS = {
             # as many drift words as words of your language.
             'min_drift': 4,
         },
+        'batch': {
+            # How long the guard waits for this call to appear in the transcript. The first call of
+            # a batch usually doesn't, and passes; waiting longer only slows every edit down.
+            'wait_seconds': 0.15,
+        },
     },
 }
 

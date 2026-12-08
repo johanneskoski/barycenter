@@ -23,6 +23,12 @@ language  A Stop hook. Notices when Claude's last message of a turn has drifted 
         asks Claude to write it again. It counts common short words, so it is a reminder, not a
         language detector. Quotes, code and links are left out, and short messages pass.
 
+batch   Stops calls that depend on each other in one batch: two edits to the same file, or a
+        commit next to an edit. Claude plans every call of a batch before any of them runs, so
+        the second edit may act on a file that has changed, and the commit may save an edit that
+        failed. The guard finds the batch in the transcript. The first call of a batch is often
+        not written there yet when its hook runs, so the guard works on the later calls.
+
 All guards read the hook input from stdin. If anything goes wrong inside a guard, the call is
 let through and the error is logged.
 """
@@ -857,6 +863,103 @@ def check_language(data, cfg):
     return 0, '', json.dumps({'decision': 'block', 'reason': reason}, ensure_ascii=False)
 
 
+# ---------------------------------------------------------------- batch guard
+
+EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
+COMMIT = re.compile(r'\bgit\b[^\n;|&]*\bcommit\b')
+TAIL = 6_000_000                         # bytes from the end of the transcript; images make lines long
+
+
+def _is_commit(name, tool_input):
+    return name == 'Bash' and bool(COMMIT.search(_str((tool_input or {}).get('command'))))
+
+
+def _target(tool_input):
+    tool_input = tool_input or {}
+    return _str(tool_input.get('file_path')) or _str(tool_input.get('notebook_path'))
+
+
+def _tail(path):
+    size = os.path.getsize(path)
+    with open(path, 'rb') as f:
+        f.seek(max(0, size - TAIL))
+        return f.read()
+
+
+def _calls(data):
+    """Claude's tool calls in transcript data, in order: (message id, call id, name, input)."""
+    calls = []
+    for raw in data.split(b'\n'):
+        if b'"tool_use"' not in raw or b'"assistant"' not in raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or obj.get('type') != 'assistant':
+            continue
+        message = obj.get('message') if isinstance(obj.get('message'), dict) else {}
+        content = message.get('content') if isinstance(message.get('content'), list) else []
+        for block in content:
+            if isinstance(block, dict) and block.get('type') == 'tool_use':
+                tool_input = block.get('input') if isinstance(block.get('input'), dict) else {}
+                calls.append((message.get('id'), block.get('id'), block.get('name'), tool_input))
+    return calls
+
+
+def earlier_in_batch(path, call_id, wait):
+    """The calls before this one in the same message, or None when this call is not in the transcript yet."""
+    key, deadline = call_id.encode(), time.monotonic() + wait
+    data = _tail(path)
+    while key not in data:
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.02)
+        data = _tail(path)
+    calls = _calls(data)
+    own = next((c for c in calls if c[1] == call_id), None)
+    if own is None:
+        return None
+    earlier = []
+    for message_id, other_id, name, tool_input in calls:
+        if other_id == call_id:
+            break
+        if message_id == own[0]:
+            earlier.append((name, tool_input))
+    return earlier
+
+
+def batch_problem(name, tool_input, earlier):
+    """Why this call should not share a batch with the earlier ones, or None."""
+    if _is_commit(name, tool_input) and any(n in EDITS for n, _ in earlier):
+        return 'a commit in the same batch as an edit'
+    if name in EDITS and any(_is_commit(n, i) for n, i in earlier):
+        return 'an edit in the same batch as a commit'
+    if name in EDITS:
+        target = _target(tool_input)
+        if target and any(n in EDITS and _target(i) == target for n, i in earlier):
+            return f'a second edit to {target} in the same batch'
+    return None
+
+
+def check_batch(data, cfg):
+    """(exit code, message for Claude on stderr, reply on stdout) for one PreToolUse call."""
+    name, tool_input = data.get('tool_name'), data.get('tool_input')
+    if not isinstance(tool_input, dict) or not (name in EDITS or _is_commit(name, tool_input)):
+        return 0, '', ''
+    path, call_id = data.get('transcript_path'), data.get('tool_use_id')
+    if not isinstance(path, str) or not os.path.isfile(path) or not isinstance(call_id, str) or not call_id:
+        return 0, '', ''
+    earlier = earlier_in_batch(path, call_id, float(cfg['guards']['batch']['wait_seconds']))
+    problem = batch_problem(name, tool_input, earlier) if earlier else None
+    if not problem:
+        return 0, '', ''
+    _log(cfg, 'batch', 'stopped', problem)
+    return 2, (f'Batch guard: this call is {problem}. Calls that depend on each other belong in separate '
+               'batches, because every call of a batch was planned before the first one ran. Send this call '
+               'again on its own, after the earlier ones have finished.'), ''
+
+
 # ---------------------------------------------------------------- shared
 
 def _log(cfg, guard, decision, details):
@@ -868,7 +971,7 @@ def _log(cfg, guard, decision, details):
         pass
 
 
-CHECKS = {'delete': check_delete, 'time': check_time, 'language': check_language}
+CHECKS = {'delete': check_delete, 'time': check_time, 'language': check_language, 'batch': check_batch}
 
 
 def main(args):
@@ -876,7 +979,7 @@ def main(args):
     if which not in CHECKS:
         # Exit 1 is an error that does not stop the call: a typo in the hook settings must not
         # stop every tool call.
-        print('usage: barycenter.py guard delete|time|language   (a hook: reads the hook input from stdin)',
+        print('usage: barycenter.py guard delete|time|language|batch   (a hook: reads the hook input from stdin)',
               file=sys.stderr)
         return 1
     cfg = None
