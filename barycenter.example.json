@@ -33,6 +33,7 @@
   },
   "guards": {
     "delete": {
+      "mode": "ask",
       "trash": "~/.barycenter/trash"
     },
     "time": {

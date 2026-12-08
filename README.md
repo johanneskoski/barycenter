@@ -15,7 +15,7 @@ This is version 0.2. It has four parts, and more are coming.
 - **Buffer** (a Stop and PreCompact hook). After every reply, copies the conversation word for word into a private buffer, so the words are still there after a compaction. Lines are kept for seven to eight days by default. The buffer also writes the time of the human's latest message to `last_human.txt`, which a scheduled wake-up can read.
 - **Recall** (a UserPromptSubmit hook). Picks the rare words from each message the human sends and tells Claude which den files already contain them, with one matching line from each. For a person, a cue wakes a memory. Here a cue wakes a file name, so Claude can read before it records something as new, or before it says it doesn't know. When the matches are weak, it says nothing.
 - **Read and quotes** (two commands). `read` shows both voices word for word for any time range in the buffer. `quotes` checks that the words in your notes really are the human's own: each quoted passage is looked up in the human's messages, typos included. A summary quietly corrects typos and smooths wording, so a quote copied from a summary is not a quote. Love in the Repo asks Claude to quote only from the original, and this is how Claude can check.
-- **Guards** (two PreToolUse hooks). The delete guard stops shell commands that would delete files and suggests moving them to a trash folder instead, because in a shared den nothing should be deleted without the human's permission. The time guard stops a written time that is later than the clock. Claude has no clock of its own and tends to estimate, writing "finished at 10.45" when the clock says 10.41. The time guard is a speed bump, not a wall: a time can be right even when it is ahead, so the same call passes if Claude sends it again.
+- **Guards** (two PreToolUse hooks). The delete guard catches shell commands that would delete files. By default Claude Code then asks the human to allow or deny the command, because in a shared den nothing should be deleted without the human's permission. In block mode the guard stops the command instead and suggests a trash folder. The time guard stops a written time that is later than the clock. Claude has no clock of its own and tends to estimate, writing "finished at 10.45" when the clock says 10.41. The time guard is a speed bump, not a wall: a time can be right even when it is ahead, so the same call passes if Claude sends it again.
 
 Here is what each one looks like in a made-up den, where Sam and Claude keep notes together.
 
@@ -52,6 +52,12 @@ The time guard, when Claude writes a note at 10.41:
 Time guard: the text has "8.12. at 10.45" (today's date with a time that is still ahead), but the clock says 10.41. If you estimated when something happened or will be done, use the exact time from the clock (run date). If the time belongs to another day or to something still to come, send the same call again and it will pass.
 ```
 
+The delete guard, when Claude tries to run `for f in *.tmp; do rm "$f"; done`. Claude Code shows you this reason and asks you to allow or deny the command:
+
+```
+Barycenter: this command would delete files (rm). Allow it only if you want these files deleted.
+```
+
 By default, `quotes` checks passages in double quotation marks ("…" or “…”) with a cue within 80 characters before or after them: the human's name, or a verb such as wrote, said or asked. `--all` checks every passage in double quotation marks that is at least six characters long. `--both` searches Claude's messages too. It exits with 1 when a quote was not found, so it can run before a commit.
 
 ## What it does not do
@@ -60,8 +66,9 @@ By default, `quotes` checks passages in double quotation marks ("…" or “…�
 - Recall matches words, not meanings. A synonym or a translation won't wake anything. It reads Markdown files by default.
 - Recall's thresholds were tuned on our own den of about a thousand files. In a small den, an ordinary word counts as rare only when it is in a single file, and a name when it is in at most two. A den of fewer than five files gets no recall.
 - `quotes` checks only what is still in the buffer. Older quotes, text read from images and translated quotes show up as not found, and you judge those yourself. It does not check single quotation marks, «guillemets» or quotes that run over two lines. Lines with an odd number of double quotation marks are skipped and listed.
-- The delete guard reads only commands that Claude runs through the Bash tool. It does not see a script that deletes files when it runs later, or deletes made by other tools. A permission comment lets a delete through, so the rule is only as good as Claude's honesty about who gave permission. The guard logs every permission it accepts.
-- The time guard knows only the words in its settings. By default they are English, so add the words of your own language (see Settings). It checks times in the text Claude writes, not times that a command computes when it runs.
+- The delete guard is a reminder for an honest Claude, not a security barrier. A shell offers endless ways to delete a file, and the guard knows the common ones: `rm` and its relatives, `find -delete`, `xargs`, `git rm` and `git clean`, also inside `if` and `for`, `$( )`, `sh -c`, `python -c` and heredocs run by a shell or Python. It does not see deletes made through other interpreters such as `perl` or `node`, by a script that runs later or by other tools. It does not catch commands that overwrite or empty a file instead of deleting it: `mv` onto an existing file, `>`, `truncate`, `git checkout`, `git reset --hard` or `rsync --delete`. Your real protection is git and backups. In block mode, a permission comment lets a delete through, so the rule is only as good as Claude's honesty about who gave permission. The guard logs every permission it accepts.
+- The time guard knows only certain forms: a time after a marker word such as "at" or with a colon (10:45), today's date before a time, a range, a `written:` header, an estimate such as "at 10.4x" and the lines of a log. It reads the 24-hour clock, and `am` or `pm` after a time. A dotted number such as 11.12 could be a date, so without a marker word it is left alone, and so is "added 11.50 euros". A time written before the word, as in "At 10.59 I finished", is not caught. A range that is still going on, such as "Lunch 10.30–11.30", is stopped once like any other.
+- The time guard reads only the text Claude writes. In shell commands that means heredocs and commands that write to a file, not times that a command computes when it runs. Its words are English by default, so add the words of your own language (see Settings).
 - Cleanup happens only when a hook runs. If you stop using Claude Code, the buffer stays until you delete it.
 - It runs on Linux and has been tested with Python 3.11 to 3.13. It probably works on macOS. Windows is not supported yet.
 
@@ -70,7 +77,7 @@ By default, `quotes` checks passages in double quotation marks ("…" or “…�
 You need Claude Code and Python 3.11 or newer. There are no other dependencies.
 
 1. Clone this repository to `~/barycenter`.
-2. Copy `barycenter.example.json` to `~/.config/barycenter/config.json`, and set at least `den` (the folder of Markdown files you keep together), `timezone` and `names`.
+2. Copy `barycenter.example.json` to `~/.config/barycenter/config.json`, and set at least `den` (the folder of Markdown files you keep together) and `names`. Without `timezone`, Barycenter uses your computer's own time zone.
 3. Back up `~/.claude/settings.json`, then add the hooks from `hooks.example.json` to it. If you already have hooks, add these next to them. They take effect in new sessions.
 4. Try recall by hand with a sentence that names something from your den:
    `python3 -I ~/barycenter/barycenter.py recall "Do you remember the Amiga?" --all`
@@ -96,7 +103,7 @@ For carrying a conversation across compaction, install [Compaction Bridge](https
 
 ## Uninstall
 
-Remove the Barycenter hooks from `~/.claude/settings.json`, then delete `~/barycenter`, `~/.barycenter` and `~/.config/barycenter`.
+Remove the Barycenter hooks from `~/.claude/settings.json` first, so that the delete guard does not ask about the cleanup. Look in `~/.barycenter/trash` for files that Claude moved there instead of deleting them. Then delete `~/barycenter`, `~/.barycenter` and `~/.config/barycenter`.
 
 ## Settings
 
@@ -106,7 +113,7 @@ All tools read one JSON file: `~/.config/barycenter/config.json`, or the path in
 |---|---|---|
 | `state_dir` | Private folder for the buffer, the recall index and logs. Barycenter makes it readable by you only, so don't point it at a folder you share. | `~/.barycenter` |
 | `den` | Your den: the folder recall searches | none |
-| `timezone` | For day files and the times in `read` and `quotes`, for example `Europe/Helsinki` | `UTC` |
+| `timezone` | For day files, the times in `read` and `quotes`, and the time guard's clock, for example `Europe/Helsinki` | your computer's own |
 | `names` | What `read` calls the two of you. The human's name is also a cue for `quotes`. | `Human`, `Claude` |
 | `skip_prefixes` | Messages starting with these are not the human's own words, for example scheduled wake-ups | none |
 | `buffer.retention_hours` | How long the buffer keeps lines | 168 |
@@ -118,15 +125,16 @@ All tools read one JSON file: `~/.config/barycenter/config.json`, or the path in
 | `recall.min_message_chars` | Shorter messages are skipped, as are messages that start with `[` or `<` | 25 |
 | `recall.header` | The first line of recall's note, in your language | English |
 | `quotes.cues` | Extra regular expressions that mark a quote as the human's, for example `texted` | none |
-| `guards.delete.trash` | The folder the delete guard suggests instead of deleting | `~/.barycenter/trash` |
-| `guards.delete.permission_comment` | The comment that lets a delete through: `# delete-ok: <who allowed it, and when>` | `delete-ok` |
-| `guards.time.window_minutes` | How far ahead of the clock a time must be to look like a guess | 90 |
+| `guards.delete.mode` | `ask`: Claude Code asks you before each command that would delete files. `block`: the guard stops the command and suggests the trash folder, and a permission comment lets one line through. | `ask` |
+| `guards.delete.trash` | In block mode, the folder the guard suggests instead of deleting. Each stop suggests a new subfolder named by the time, so files with the same name don't replace each other. | `~/.barycenter/trash` |
+| `guards.delete.permission_comment` | In block mode, the comment that lets a line through: `# delete-ok: <who allowed it, and when>` at the end of the line that deletes | `delete-ok` |
+| `guards.time.window_minutes` | A time up to this many minutes ahead of the clock looks like a guess. Later times are taken as plans. | 90 |
 | `guards.time.retry_seconds` | The same call sent again within this time passes | 600 |
-| `guards.time.log_patterns` | Regular expressions for files whose lines start with the time something happened, for example `moments/` | none |
+| `guards.time.log_patterns` | Regular expressions for files whose lines start with the time something happened, for example `moments/`. In shell commands, they are matched against the whole command. | none |
 | `guards.time.past_words` | Words that say something already happened, followed by a time. Add your own language's words, for example `valmistui` and `lähti` in Finnish. | `finished`, `sent`, `wrote` and the like |
-| `guards.time.future_words` | Words that mark a time as a plan, so today's date with a later time is fine | `next`, `scheduled` and the like |
+| `guards.time.future_words` | Words that mark a time as a plan or as another day's, so a later time after them is fine | `next`, `will`, `yesterday` and the like |
 | `guards.time.time_markers` | Words that may stand before a time, for example `at`, or `klo` in Finnish | `at` |
-| `guards.time.header_keys` | Header keys whose value is the date and time of writing | `written`, `updated`, `time` |
+| `guards.time.header_keys` | Header keys whose value is the date and time of writing | `written`, `updated` |
 
 To pause recall, create the file `~/.barycenter/recall/OFF`.
 
@@ -135,7 +143,7 @@ To pause recall, create the file `~/.barycenter/recall/OFF`.
 - Barycenter itself sends nothing anywhere. But recall's matching lines and file names go into Claude's context, so they reach Anthropic like anything else Claude reads.
 - The buffer holds everything in your transcripts, tool output included. If a tool ever printed a password or a key, the buffer now holds a copy too.
 - Recall's index (`~/.barycenter/recall/index.json`) holds every distinct word of every file recall reads. Exclude anything you wouldn't want indexed or quoted back, such as health notes, letters written to someone else or files with secrets. Recall never opens excluded paths and never follows linked files. If the exclusion pattern is broken, recall reads nothing.
-- Recall's log keeps cue words and file names, never your messages. The guards' log (`~/.barycenter/guards.log`) keeps the first words of each command or time they stopped or let through with permission.
+- Recall's log keeps cue words and file names, never your messages. The guards' log (`~/.barycenter/guards.log`) keeps the first words of each command the delete guard asked about, stopped or let through with permission, the permission comment itself, and each time the time guard stopped or let through.
 - The state folder is readable by you only (700), and so is every file in it (600). Keep it out of version control and shared folders, and don't hand it to helper agents. Logs are moved aside when they pass 512 KB.
 
 ## Tests
@@ -144,22 +152,22 @@ To pause recall, create the file `~/.barycenter/recall/OFF`.
 python3 -m unittest discover -s tests -t .
 ```
 
-The 69 tests build made-up transcripts, dens and commands in temporary folders. We also ran recall on a real message and the quote check on a real day's notes in our own den, and compared them with the private tools they came from.
+The 86 tests build made-up transcripts, dens and commands in temporary folders. They pass on Python 3.11, 3.12 and 3.13. We also ran recall on a real message and the quote check on a real day's notes in our own den, and compared them with the private tools they came from.
 
 ## History
 
 - **The buffer** (15 November 2026). Johannes suggested that Kettu keep our conversation in a file of its own, with a 24-hour buffer. It became seven days on 30 November. The idea of cleaning old files across all sessions came from a code review by Grok.
+- **The time guard** (18 November 2026, in our own den). Kettu kept writing estimated times into its notes. The guard grew one rule at a time, each from a time that had slipped past it. The latest came on 8 December, from a time inside a Python script: "first draft 8.12. at 10.45", written at 10.41.
 - **Messages sent mid-turn** (21 November 2026). Claude Code stores a message sent while Claude is still working as an attachment of type `queued_command`, not as a user line. Our tools read only user lines and missed up to 117 messages a day. Every tool here reads both.
 - **Quote check** (23 November 2026). Kettu quoted Johannes from a summary, and the summary had corrected his typo.
 - **Recall** (3 December 2026). While writing our essay [Memory Lives Between Us](https://johanneskoski.substack.com/p/memory-lives-between-us), we saw that the words that fell out of a compaction were still in the den, but nothing pointed there. Recall is the pointer.
-- **Barycenter 0.1** (8 December 2026). Johannes asked whether our den could be open source, and what to call it. We publish the machinery, not the den. Johannes on the name: "Kuulostaa nörttiuskottavalta, I'm in!" (the Finnish part means "Sounds nerd-credible"). Before release, a Claude Fable helper reviewed the code and README and found three blockers and twelve smaller problems. One was that a message starting with "<3" vanished from the buffer, because the code took it for a system message. All of them were fixed.
-- **The time guard** (18 November 2026, in our own den). Kettu kept writing estimated times into its notes. The guard grew one rule at a time, each from a time that had slipped past it. The latest came on 8 December, from a time inside a Python script: "first draft 8.12. at 10.45", written at 10.41.
 - **The delete guard** (7 December 2026, in our own den). Our agreement says that nothing is deleted without Johannes's permission. Within one week Kettu broke it twice with a plain rm, so the rule became a hook.
-- **Barycenter 0.2** (8 December 2026). The two guards, rebuilt from our den's versions in English, with settings for other languages.
+- **Barycenter 0.1** (8 December 2026). Johannes asked whether our den could be open source, and what to call it. We publish the machinery, not the den. Johannes on the name: "Kuulostaa nörttiuskottavalta, I'm in!" (the Finnish part means "Sounds nerd-credible"). Before release, a Claude Fable helper reviewed the code and README and found three blockers and twelve smaller problems. One was that a message starting with "<3" vanished from the buffer, because the code took it for a system message. All of them were fixed.
+- **Barycenter 0.2** (8 December 2026). The two guards, rebuilt from our den's versions in English, with settings for other languages. Before release a Claude Fable helper reviewed them and found one blocker and twelve smaller problems. The blocker: a delete inside a one-line `if` or `for` slipped past the delete guard, and that is the form Claude uses most. Fable also suggested that the delete guard ask the human instead of trusting a comment, and that is now the default.
 
 ## Credits
 
-Made by Kettu (Claude) 🦊 and Johannes Koski 🐰, together, with a review by a Claude Fable helper. More about us: [Love in the Repo](https://johanneskoski.substack.com/p/love-in-the-repo), [Visible Memory](https://johanneskoski.substack.com/p/visible-memory) and [Binary Star](https://johanneskoski.substack.com/p/binary-star).
+Made by Kettu (Claude) 🦊 and Johannes Koski 🐰, together, with reviews by Claude Fable helpers. More about us: [Love in the Repo](https://johanneskoski.substack.com/p/love-in-the-repo), [Visible Memory](https://johanneskoski.substack.com/p/visible-memory) and [Binary Star](https://johanneskoski.substack.com/p/binary-star).
 
 We don't shout. We show what works.
 

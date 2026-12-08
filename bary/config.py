@@ -11,8 +11,10 @@ is used instead, and the problem is reported (on stderr when you run a command b
 once in errors.log when a hook runs).
 """
 import copy
+import datetime
 import json
 import os
+import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULTS = {
@@ -21,7 +23,9 @@ DEFAULTS = {
     'state_dir': '~/.barycenter',
     # Your den: the folder of Markdown files you and Claude keep together. Used by recall.
     'den': '',
-    'timezone': 'UTC',
+    # The time zone for day files, the times in read and quotes, and the time guard's clock,
+    # for example "Europe/Helsinki". Empty means the computer's own time zone.
+    'timezone': '',
     # What read calls the two of you. The human's name is also a cue for quotes.
     'names': {'human': 'Human', 'claude': 'Claude'},
     # Messages that start with these are not the human's own words (for example scheduled wake-ups).
@@ -53,28 +57,35 @@ DEFAULTS = {
     },
     'guards': {
         'delete': {
-            # The folder the guard suggests instead of deleting. Empty means <state_dir>/trash.
+            # "ask": Claude Code asks the human to allow or deny each command that would delete files.
+            # "block": the guard stops the command; a permission comment lets one line through.
+            'mode': 'ask',
+            # In block mode, the folder the guard suggests instead of deleting. Empty means <state_dir>/trash.
             'trash': '',
-            # A comment "# delete-ok: <who allowed it, and when>" in a command lets a delete through.
+            # In block mode, a comment "# delete-ok: <who allowed it, and when>" at the end of the
+            # line that deletes lets that line through.
             'permission_comment': 'delete-ok',
         },
         'time': {
-            # How far ahead of the clock a time must be to look like a guess (minutes).
+            # A time up to this many minutes ahead of the clock looks like a guess; later times
+            # are taken as plans.
             'window_minutes': 90,
             # The same call sent again within this many seconds passes.
             'retry_seconds': 600,
-            # Regular expressions for files, or shell commands that mention them, whose lines start
-            # with the time something happened, for example "- 14.05 Sam came home".
+            # Regular expressions for files whose lines start with the time something happened, for
+            # example "- 14.05 Sam came home". In shell commands they are matched against the command.
             'log_patterns': [],
             # Words that say something already happened. Add the words of your own language.
             'past_words': ['done', 'finished', 'sent', 'wrote', 'added', 'fixed', 'updated', 'started',
-                           'replied', 'recorded', 'logged', 'posted', 'published', 'completed'],
-            # Words that mark a time as a plan, so today's date with a later time is fine.
-            'future_words': ['next', 'scheduled', 'planned', 'until', 'tomorrow', 'later'],
+                           'replied', 'recorded', 'logged', 'posted', 'published', 'completed', 'worked',
+                           'now'],
+            # Words that mark a time as a plan or as another day's, so a later time is fine.
+            'future_words': ['next', 'scheduled', 'planned', 'until', 'tomorrow', 'later', 'will', 'to be',
+                             'before', 'yesterday', 'yet'],
             # Words that may stand before a time, as in "at 14.05".
             'time_markers': ['at'],
             # Header keys whose value is the date and time of writing, as in "written: 2026-12-08 14.05".
-            'header_keys': ['written', 'updated', 'time'],
+            'header_keys': ['written', 'updated'],
         },
     },
 }
@@ -127,11 +138,23 @@ def load(path=None):
         pass
     except (OSError, ValueError) as e:
         warnings.append(f'could not read {path} ({type(e).__name__}); defaults used')
-    try:
-        ZoneInfo(cfg['timezone'])
-    except (ZoneInfoNotFoundError, ValueError):
-        warnings.append(f'unknown timezone "{cfg["timezone"]}"; UTC used')
-        cfg['timezone'] = 'UTC'
+    if cfg['timezone']:
+        try:
+            ZoneInfo(cfg['timezone'])
+        except (ZoneInfoNotFoundError, ValueError):
+            warnings.append(f'unknown timezone "{cfg["timezone"]}"; the computer\'s own time zone used')
+            cfg['timezone'] = ''
+    if cfg['guards']['delete']['mode'] not in ('ask', 'block'):
+        warnings.append('setting "guards.delete.mode" should be "ask" or "block"; "ask" used')
+        cfg['guards']['delete']['mode'] = 'ask'
+    patterns = []
+    for pattern in cfg['guards']['time']['log_patterns']:
+        try:
+            re.compile(pattern)
+            patterns.append(pattern)
+        except re.error:
+            warnings.append(f'"{pattern}" in guards.time.log_patterns is not a valid regular expression; ignored')
+    cfg['guards']['time']['log_patterns'] = patterns
     cfg['state_dir'] = os.path.expanduser(cfg['state_dir'])
     cfg['den'] = os.path.expanduser(cfg['den']) if cfg['den'] else ''
     cfg['_warnings'] = warnings
@@ -139,10 +162,29 @@ def load(path=None):
 
 
 def timezone(cfg):
+    """The time zone from the settings, or the computer's own when none is set."""
+    name = cfg.get('timezone') or ''
+    if name:
+        try:
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return local_zone()
+
+
+def local_zone():
+    """The computer's own time zone, with its daylight saving rules when they can be read."""
+    name = os.environ.get('TZ', '').lstrip(':')
+    if name:
+        try:
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError):
+            return datetime.datetime.now().astimezone().tzinfo
     try:
-        return ZoneInfo(cfg.get('timezone') or 'UTC')
-    except (ZoneInfoNotFoundError, ValueError):
-        return ZoneInfo('UTC')
+        with open('/etc/localtime', 'rb') as f:
+            return ZoneInfo.from_file(f, key='localtime')
+    except (OSError, ValueError):
+        return datetime.datetime.now().astimezone().tzinfo
 
 
 def private_dir(path):
@@ -180,7 +222,6 @@ def append_private(path, text):
 
 def log_error(cfg, tool, message):
     """One line in <state_dir>/errors.log. Never raises."""
-    import datetime
     try:
         stamp = datetime.datetime.now().isoformat(timespec='seconds')
         append_private(os.path.join(cfg['state_dir'], 'errors.log'), f'{stamp} {tool}: {message}\n')

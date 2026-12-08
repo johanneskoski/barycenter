@@ -1,7 +1,9 @@
+import datetime
 import json
 import os
 import stat
 import tempfile
+import time
 import unittest
 
 from bary import config
@@ -22,7 +24,7 @@ class Config(unittest.TestCase):
 
     def test_missing_file_means_defaults_without_warnings(self):
         cfg = config.load(os.path.join(self.dir.name, 'nope.json'))
-        self.assertEqual((cfg['timezone'], cfg['_warnings']), ('UTC', []))
+        self.assertEqual((cfg['timezone'], cfg['_warnings']), ('', []))
 
     def test_values_are_merged(self):
         cfg = self.load({'timezone': 'Europe/Helsinki', 'recall': {'max_files': 5}})
@@ -31,13 +33,36 @@ class Config(unittest.TestCase):
 
     def test_unknown_timezone_is_reported(self):
         cfg = self.load({'timezone': 'Europe/Helsinky'})
-        self.assertEqual(cfg['timezone'], 'UTC')
+        self.assertEqual(cfg['timezone'], '')
         self.assertIn('unknown timezone', cfg['_warnings'][0])
+
+    def test_no_timezone_means_the_computers_own(self):
+        saved = os.environ.get('TZ')
+        try:
+            os.environ['TZ'] = 'Europe/Helsinki'
+            self.assertEqual(str(config.timezone({'timezone': ''})), 'Europe/Helsinki')
+            os.environ.pop('TZ')
+            time.tzset()
+            now = datetime.datetime.now()
+            self.assertEqual(now.replace(tzinfo=config.timezone({'timezone': ''})).utcoffset(),
+                             now.astimezone().utcoffset())
+        finally:
+            if saved is None:
+                os.environ.pop('TZ', None)
+            else:
+                os.environ['TZ'] = saved
+            time.tzset()
 
     def test_wrong_types_keep_defaults(self):
         cfg = self.load({'state_dir': 5, 'recall': [], 'skip_prefixes': [1]})
         self.assertEqual(cfg['state_dir'], os.path.expanduser('~/.barycenter'))
         self.assertEqual(len(cfg['_warnings']), 3)
+
+    def test_guard_settings_are_checked(self):
+        cfg = self.load({'guards': {'delete': {'mode': 'maybe'}, 'time': {'log_patterns': ['diary/', '(']}}})
+        self.assertEqual(cfg['guards']['delete']['mode'], 'ask')
+        self.assertEqual(cfg['guards']['time']['log_patterns'], ['diary/'])
+        self.assertEqual(len(cfg['_warnings']), 2)
 
     def test_broken_or_odd_files_mean_defaults(self):
         self.assertIn('could not read', self.load('{not json')['_warnings'][0])
