@@ -51,6 +51,32 @@ DEFAULTS = {
         # Extra regular expressions that mark a quote as the human's words, e.g. 'texted'.
         'cues': [],
     },
+    'guards': {
+        'delete': {
+            # The folder the guard suggests instead of deleting. Empty means <state_dir>/trash.
+            'trash': '',
+            # A comment "# delete-ok: <who allowed it, and when>" in a command lets a delete through.
+            'permission_comment': 'delete-ok',
+        },
+        'time': {
+            # How far ahead of the clock a time must be to look like a guess (minutes).
+            'window_minutes': 90,
+            # The same call sent again within this many seconds passes.
+            'retry_seconds': 600,
+            # Regular expressions for files, or shell commands that mention them, whose lines start
+            # with the time something happened, for example "- 14.05 Sam came home".
+            'log_patterns': [],
+            # Words that say something already happened. Add the words of your own language.
+            'past_words': ['done', 'finished', 'sent', 'wrote', 'added', 'fixed', 'updated', 'started',
+                           'replied', 'recorded', 'logged', 'posted', 'published', 'completed'],
+            # Words that mark a time as a plan, so today's date with a later time is fine.
+            'future_words': ['next', 'scheduled', 'planned', 'until', 'tomorrow', 'later'],
+            # Words that may stand before a time, as in "at 14.05".
+            'time_markers': ['at'],
+            # Header keys whose value is the date and time of writing, as in "written: 2026-12-08 14.05".
+            'header_keys': ['written', 'updated', 'time'],
+        },
+    },
 }
 
 LOG_LIMIT = 512 * 1024   # a log longer than this is moved to <name>.1, replacing the older one

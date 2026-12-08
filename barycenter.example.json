@@ -2,16 +2,46 @@
   "state_dir": "~/.barycenter",
   "den": "~/our-den",
   "timezone": "Europe/Helsinki",
-  "names": {"human": "Sam", "claude": "Claude"},
-  "skip_prefixes": ["[wake-up]"],
-  "buffer": {"retention_hours": 168},
+  "names": {
+    "human": "Sam",
+    "claude": "Claude"
+  },
+  "skip_prefixes": [
+    "[wake-up]"
+  ],
+  "buffer": {
+    "retention_hours": 168
+  },
   "recall": {
     "max_files": 3,
-    "exclude_dirs": [".git", "node_modules", "__pycache__", ".obsidian", "private"],
+    "exclude_dirs": [
+      ".git",
+      "node_modules",
+      "__pycache__",
+      ".obsidian",
+      "private"
+    ],
     "exclude_path_pattern": "(health|medical|letters-to-others)",
-    "skip_globs": ["moments/{today}*"],
+    "skip_globs": [
+      "moments/{today}*"
+    ],
     "stopwords": [],
     "stop_prefixes": []
   },
-  "quotes": {"cues": []}
+  "quotes": {
+    "cues": []
+  },
+  "guards": {
+    "delete": {
+      "trash": "~/.barycenter/trash"
+    },
+    "time": {
+      "log_patterns": [
+        "diary/"
+      ],
+      "time_markers": [
+        "at"
+      ]
+    }
+  }
 }

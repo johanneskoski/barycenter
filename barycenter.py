@@ -6,6 +6,8 @@
   python3 -I barycenter.py recall "text" [--all]   try recall by hand
   python3 -I barycenter.py read --since "YYYY-MM-DD HH:MM" [--until ...] [--who human|claude] [--grep TEXT]
   python3 -I barycenter.py quotes FILE... --since "YYYY-MM-DD HH:MM" [--until ...] [--all] [--both]
+  python3 -I barycenter.py guard delete           PreToolUse hook for Bash: stops deleting commands
+  python3 -I barycenter.py guard time             PreToolUse hook for Edit, Write and Bash: stops times ahead of the clock
 
 -I runs Python in isolated mode, so nothing in the current folder can shadow a module.
 This file adds only its own folder to the import path.
@@ -15,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from bary import buffer, config, history, recall  # noqa: E402
+from bary import buffer, config, guards, history, recall  # noqa: E402
 
 
 def main(argv):
@@ -28,6 +30,8 @@ def main(argv):
         return history.main_read(argv[2:], config.load())
     if command == 'quotes':
         return history.main_quotes(argv[2:], config.load())
+    if command == 'guard':
+        return guards.main(argv[2:])
     print(__doc__.strip())
     return 2
 
