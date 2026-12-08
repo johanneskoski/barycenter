@@ -87,6 +87,26 @@ DEFAULTS = {
             # Header keys whose value is the date and time of writing, as in "written: 2026-12-08 14.05".
             'header_keys': ['written', 'updated'],
         },
+        'language': {
+            # The language you and Claude speak, as the guard names it, for example "Finnish".
+            # Empty turns the language guard off.
+            'name': '',
+            # Short, common words of your language that are not also words of the drift language.
+            'words': [],
+            # Letters that only your language uses, for example "äö" for Finnish.
+            'letters': '',
+            # The language Claude drifts into, and its common short words.
+            'drift_name': 'English',
+            'drift_words': ['the', 'and', 'is', 'are', 'i', 'you', 'to', 'of', 'that', 'it', 'for', 'with', 'was',
+                            'this', 'my', 'your', 'not', 'but', 'be', 'have', 'has', "i'm", "it's", 'we', 'they',
+                            'she', 'what', 'which', 'would', 'will', 'can', 'just', 'so', 'if', 'then', 'than',
+                            'there', 'here', 'also', 'about', 'into', 'from', "didn't", "don't", "i've"],
+            # Messages shorter than this many words are left alone.
+            'min_words': 8,
+            # A message is stopped when it has at least this many drift words, and more than twice
+            # as many drift words as words of your language.
+            'min_drift': 4,
+        },
     },
 }
 

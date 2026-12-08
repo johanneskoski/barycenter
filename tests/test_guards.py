@@ -4,7 +4,7 @@ import os
 import unittest
 
 from bary import guards
-from tests.helpers import TempState
+from tests.helpers import TempState, assistant, text, tool, tool_result, user, write_jsonl
 
 
 def bash(command, description=''):
@@ -254,6 +254,54 @@ class TimeGuardTest(unittest.TestCase):
         self.cfg['guards']['time']['past_words'] = ['valmistui', 'lähti']
         self.assertTrue(self.stopped('Luonnos valmistui klo 10.45.'))
         self.assertFalse(self.stopped('Luonnos valmistui klo 10.35.'))
+
+
+TS = '2026-12-08T09:00:00.000Z'
+
+
+class LanguageGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.t = TempState()
+        self.cfg = self.t.cfg
+        language = self.cfg['guards']['language']
+        language['name'] = 'Finnish'
+        language['words'] = ['ja', 'ei', 'että', 'se', 'olen', 'sinä', 'minä', 'mutta', 'kun', 'tämä', 'nyt', 'kiitos']
+        language['letters'] = 'äö'
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def reply(self, final, active=False):
+        path = self.t.path('transcript.jsonl')
+        write_jsonl(path, [user('Moi! Miten vartijoiden kanssa menee?', TS, 'u1'),
+                           assistant([text('Katson testit.'), tool('Bash', command='ls')], TS, 'a1'),
+                           tool_result(TS, 'u2'), assistant([text(final)], TS, 'a2')])
+        code, message, reply = guards.check_language({'transcript_path': path, 'stop_hook_active': active}, self.cfg)
+        self.assertEqual((code, message), (0, ''))
+        return reply
+
+    def test_a_message_in_english_is_sent_back(self):
+        reply = json.loads(self.reply('I finished the guards and all the tests pass. The language guard is next, '
+                                      'and I will tell you when it is ready.'))
+        self.assertEqual(reply['decision'], 'block')
+        self.assertIn('in Finnish', reply['reason'])
+
+    def test_a_message_in_your_language_passes(self):
+        self.assertEqual(self.reply('Vartijat ovat valmiit, ja kaikki testit menivät läpi. Seuraavaksi teen '
+                                    'kielivahdin, ja kerron sinulle, kun se on valmis.'), '')
+
+    def test_quotes_code_links_and_short_messages_pass(self):
+        for final in ['Tässä luonnos:\n\n> I finished the guards and all the tests pass, and the language guard is next.',
+                      'Ajoin tämän:\n```\nthe tests pass and it is ready for you to try, so we can go on\n```',
+                      '🦊', 'Thanks, it is done.']:
+            with self.subTest(final=final):
+                self.assertEqual(self.reply(final), '')
+
+    def test_never_twice_in_a_row_and_off_until_set_up(self):
+        english = 'I finished the guards and all the tests pass. The language guard is next, and it is ready.'
+        self.assertEqual(self.reply(english, active=True), '')
+        self.cfg['guards']['language']['name'] = ''
+        self.assertEqual(self.reply(english), '')
 
 
 class CommandLineTest(unittest.TestCase):

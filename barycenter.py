@@ -8,6 +8,7 @@
   python3 -I barycenter.py quotes FILE... --since "YYYY-MM-DD HH:MM" [--until ...] [--all] [--both]
   python3 -I barycenter.py guard delete           PreToolUse hook for Bash: asks about (or stops) deleting commands
   python3 -I barycenter.py guard time             PreToolUse hook for Edit, Write and Bash: stops times ahead of the clock
+  python3 -I barycenter.py guard language         Stop hook: asks for the last message again in your own language
 
 -I runs Python in isolated mode, so nothing in the current folder can shadow a module.
 This file adds only its own folder to the import path.

@@ -1,7 +1,8 @@
 {
   "hooks": {
     "Stop": [
-      {"hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py buffer", "timeout": 30}]}
+      {"hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py buffer", "timeout": 30}]},
+      {"hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py guard language", "timeout": 10}]}
     ],
     "PreCompact": [
       {"hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py buffer", "timeout": 60}]}

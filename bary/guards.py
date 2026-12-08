@@ -18,7 +18,12 @@ time    Stops a written time that is later than the clock. Claude has no clock o
         be right even when it is ahead (a plan, another day), so the guard is a speed bump,
         not a wall: the same call passes if it is sent again within ten minutes.
 
-Both guards read the hook input from stdin. If anything goes wrong inside a guard, the call is
+language  A Stop hook. Notices when Claude's last message of a turn has drifted into English
+        (or another language you name) though the two of you speak your own language, and
+        asks Claude to write it again. It counts common short words, so it is a reminder, not a
+        language detector. Quotes, code and links are left out, and short messages pass.
+
+All guards read the hook input from stdin. If anything goes wrong inside a guard, the call is
 let through and the error is logged.
 """
 import bisect
@@ -30,7 +35,7 @@ import re
 import sys
 import time
 
-from bary import config
+from bary import config, transcript
 
 # ---------------------------------------------------------------- reading shell code
 
@@ -783,6 +788,75 @@ def check_time(data, cfg):
                'same call again and it will pass.'), ''
 
 
+# ---------------------------------------------------------------- language guard
+
+WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
+CODE_BLOCK = re.compile(r'```.*?```', re.S)
+INLINE_CODE = re.compile(r'`[^`\n]*`')
+LINK = re.compile(r'\]\([^)]*\)|https?://\S+')
+
+
+def last_text(path, limit=2_000_000):
+    """Claude's text after the last tool result or human message: the message that ends the turn."""
+    with open(path, 'rb') as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - limit))
+        data = f.read().decode('utf-8', errors='replace')
+    lines = data.split('\n')
+    if size > limit:
+        lines = lines[1:]                # the first line starts in the middle
+    pieces = []
+    for obj in reversed(list(transcript.parse_lines(lines))):
+        if obj.get('type') == 'user':
+            break
+        if obj.get('type') != 'assistant':
+            continue
+        content = (obj.get('message') or {}).get('content') or []
+        if isinstance(content, str):
+            content = [{'type': 'text', 'text': content}]
+        for block in reversed(content):
+            if isinstance(block, dict) and block.get('type') == 'text' and _str(block.get('text')).strip():
+                pieces.append(block['text'])
+    return '\n'.join(reversed(pieces))
+
+
+def language_counts(text, settings):
+    """(drift words, words of your language, all words) in a message, leaving out quotes, code and links."""
+    text = CODE_BLOCK.sub(' ', text)
+    text = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('>'))
+    text = LINK.sub(' ', INLINE_CODE.sub(' ', text))
+    words = WORD.findall(text.lower().replace('\u2019', "'"))
+    own_words = {w.lower() for w in settings['words']}
+    letters = settings['letters'].lower()
+    drift_words = {w.lower() for w in settings['drift_words']}
+    own = sum(1 for w in words if w in own_words or (letters and any(c in letters for c in w)))
+    drift = sum(1 for w in words if w in drift_words)
+    return drift, own, len(words)
+
+
+def check_language(data, cfg):
+    """(exit code, message, reply on stdout) for one Stop hook call."""
+    settings = cfg['guards']['language']
+    if not settings['name'] or not (settings['words'] or settings['letters']):
+        return 0, '', ''                 # not set up
+    if data.get('stop_hook_active'):
+        return 0, '', ''                 # Claude is already answering a stop: never loop
+    path = data.get('transcript_path')
+    if not isinstance(path, str) or not os.path.isfile(path):
+        return 0, '', ''
+    drift, own, total = language_counts(last_text(path), settings)
+    if total < settings['min_words'] or drift < settings['min_drift'] or drift <= 2 * own:
+        return 0, '', ''
+    name, other, human = settings['name'], settings['drift_name'], cfg['names']['human']
+    _log(cfg, 'language', 'stopped', f'{other} {drift}, {name} {own}, words {total}')
+    reason = (f'Language guard: your last message looks like {other} ({drift} common {other} words, {own} of '
+              f'{name}). You and {human} speak {name}, so write the same message again in {name}. One short first '
+              f'line such as "In {name}:" is enough. {other} that you mean to write belongs in a quote (lines that '
+              'start with >) or a code block.')
+    return 0, '', json.dumps({'decision': 'block', 'reason': reason}, ensure_ascii=False)
+
+
 # ---------------------------------------------------------------- shared
 
 def _log(cfg, guard, decision, details):
@@ -794,7 +868,7 @@ def _log(cfg, guard, decision, details):
         pass
 
 
-CHECKS = {'delete': check_delete, 'time': check_time}
+CHECKS = {'delete': check_delete, 'time': check_time, 'language': check_language}
 
 
 def main(args):
@@ -802,7 +876,7 @@ def main(args):
     if which not in CHECKS:
         # Exit 1 is an error that does not stop the call: a typo in the hook settings must not
         # stop every tool call.
-        print('usage: barycenter.py guard delete|time   (a PreToolUse hook: reads the hook input from stdin)',
+        print('usage: barycenter.py guard delete|time|language   (a hook: reads the hook input from stdin)',
               file=sys.stderr)
         return 1
     cfg = None
