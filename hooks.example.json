@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py buffer", "timeout": 30}]}
+    ],
+    "PreCompact": [
+      {"hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py buffer", "timeout": 60}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py recall --hook", "timeout": 10}]}
+    ]
+  }
+}
