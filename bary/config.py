@@ -12,30 +12,17 @@ import os
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULTS = {
-    # Private folder for the buffer, the return page and logs. Never put it in a repository.
+    # Private folder for the buffer, the recall index and logs. Never put it in a repository.
     'state_dir': '~/.barycenter',
     # Your den: the folder of Markdown files you and Claude keep together. Used by recall.
     'den': '',
     'timezone': 'UTC',
-    # How the return page names the two of you.
+    # What read calls the two of you, and the human's name is a cue for quotes.
     'names': {'human': 'Human', 'claude': 'Claude'},
     # Messages that start with these are not the human's own words (for example scheduled wake-ups).
     'skip_prefixes': [],
     'buffer': {
         'retention_hours': 168,
-    },
-    'return': {
-        'human_messages': 5,
-        'claude_messages': 3,
-        # Claude Code shows a hook's output in the conversation only up to 10,000 characters,
-        # counted as JavaScript counts them (UTF-16). Stay safely below.
-        'hook_budget': 9000,
-        'min_kept': 600,
-        # The long return page in state_dir is read with the Read tool, so it can be much longer.
-        'long_budget': 100000,
-        # Your own lines at the top of the hook output, for example the language you speak together
-        # or what Claude should do first after waking up.
-        'preamble': [],
     },
     'recall': {
         'max_files': 3,
