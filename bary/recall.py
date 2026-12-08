@@ -299,6 +299,9 @@ def main(args):
     if not cfg['den']:
         print('Recall: set "den" in your settings first.', file=sys.stderr)
         return 2
+    if not os.path.isdir(cfg['den']):
+        print(f'Recall: the den folder {cfg["den"]} does not exist.', file=sys.stderr)
+        return 2
     text = ' '.join(a for a in args if not a.startswith('--'))
     try:
         results, info = search(text, cfg, 8 if '--all' in args else None, skip=skip_globs(cfg))
