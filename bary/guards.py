@@ -816,10 +816,10 @@ def _tail_lines(path, limit):
     return lines[1:] if size > limit else lines      # the first line starts in the middle
 
 
-def last_human(path, limit=2_000_000):
-    """The human's latest message in the transcript, or ''."""
+def last_human(path, skip_prefixes=(), limit=2_000_000):
+    """The human's latest message in the transcript, or ''. Scheduled wake-ups and the like are skipped."""
     for obj in reversed(list(transcript.parse_lines(_tail_lines(path, limit)))):
-        text = transcript.human_text(obj)
+        text = transcript.human_text(obj, skip_prefixes)
         if text:
             return text
     return ''
@@ -870,7 +870,8 @@ def check_language(data, cfg):
     drift, own, total = language_counts(last_text(path), settings)
     if total < settings['min_words'] or drift < settings['min_drift'] or drift <= 2 * own:
         return 0, '', ''
-    human_drift, human_own, _ = language_counts(last_human(path), settings)
+    human = last_human(path, tuple(cfg.get('skip_prefixes') or ()))
+    human_drift, human_own, _ = language_counts(human, settings)
     if human_drift > human_own:
         return 0, '', ''                 # the human wrote in that language, or asked for it
     name, other, human = settings['name'], settings['drift_name'], cfg['names']['human']

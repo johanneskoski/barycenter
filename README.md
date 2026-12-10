@@ -186,7 +186,7 @@ To pause recall, create the file `~/.barycenter/recall/OFF`.
 python3 -m unittest discover -s tests -t .
 ```
 
-The 94 tests build made-up transcripts, dens and commands in temporary folders. They pass on Python 3.11, 3.12 and 3.13. We also ran recall on a real message and the quote check on a real day's notes in our own den, and compared them with the private tools they came from.
+The 100 tests build made-up transcripts, dens and commands in temporary folders. They pass on Python 3.11, 3.12 and 3.13. We also ran recall on a real message and the quote check on a real day's notes in our own den, and compared them with the private tools they came from.
 
 ## History
 

@@ -308,6 +308,12 @@ class LanguageGuardTest(unittest.TestCase):
         english = 'I finished the guards and all the tests pass. The language guard is next, and it is ready.'
         self.assertEqual(self.reply(english, human='Please answer in English this time, it is for a friend of mine.'), '')
 
+    def test_an_english_wake_up_is_not_the_human(self):
+        self.cfg['skip_prefixes'] = ['[wake-up]']
+        english = 'I finished the guards and all the tests pass. The language guard is next, and it is ready.'
+        reply = self.reply(english, human='[wake-up] Time to look at the den and at the notes for today.')
+        self.assertEqual(json.loads(reply)['decision'], 'block')
+
     def test_never_twice_in_a_row_and_off_until_set_up(self):
         english = 'I finished the guards and all the tests pass. The language guard is next, and it is ready.'
         self.assertEqual(self.reply(english, active=True), '')
