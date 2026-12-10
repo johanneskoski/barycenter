@@ -12,8 +12,7 @@
     ],
     "PreToolUse": [
       {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py guard delete", "timeout": 10}]},
-      {"matcher": "Edit|Write|Bash", "hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py guard time", "timeout": 10}]},
-      {"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py guard batch", "timeout": 10}]}
+      {"matcher": "Edit|Write|Bash", "hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py guard time", "timeout": 10}]}
     ]
   }
 }

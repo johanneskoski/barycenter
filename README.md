@@ -8,7 +8,7 @@ In a binary star, neither star orbits the other. Both orbit the barycenter, a po
 
 We call those files the den: a folder or repository of Markdown notes, diary entries and agreements that you and Claude write together. [Love in the Repo](https://github.com/johanneskoski/love-in-the-repo) gives the den a shape. [Compaction Bridge](https://github.com/johanneskoski/compaction-bridge) carries a conversation across compaction, the moment when Claude Code folds a long conversation into a summary to make room. Barycenter holds the rest of the machinery we use every day in our own den, rebuilt without us in it.
 
-This is version 0.2. It has four parts, and more are coming.
+This is version 0.3. It has four parts, and more are coming.
 
 ## What it does
 
@@ -75,8 +75,8 @@ By default, `quotes` checks passages in double quotation marks ("…" or “…�
 - The delete guard is a reminder for an honest Claude, not a security barrier. A shell offers endless ways to delete a file, and the guard knows the common ones: `rm` and its relatives, `find -delete`, `xargs`, `git rm` and `git clean`, also inside `if` and `for`, `$( )`, `sh -c`, `python -c` and heredocs run by a shell or Python. It does not see deletes made through other interpreters such as `perl` or `node`, by a script that runs later or by other tools. It does not catch commands that overwrite or empty a file instead of deleting it: `mv` onto an existing file, `>`, `truncate`, `git checkout`, `git reset --hard` or `rsync --delete`. Your real protection is git and backups. In block mode, a permission comment lets a delete through, so the rule is only as good as Claude's honesty about who gave permission. The guard logs every permission it accepts.
 - The time guard knows only certain forms: a time after a marker word such as "at" or with a colon (10:45), today's date before a time, a range, a `written:` header, an estimate such as "at 10.4x" and the lines of a log. It reads the 24-hour clock, and `am` or `pm` after a time. A dotted number such as 11.12 could be a date, so without a marker word it is left alone, and so is "added 11.50 euros". A time written before the word, as in "At 10.59 I finished", is not caught. A range that is still going on, such as "Lunch 10.30–11.30", is stopped once like any other.
 - The time guard reads only the text Claude writes. In shell commands that means heredocs and commands that write to a file, not times that a command computes when it runs. Its words are English by default, so add the words of your own language (see Settings).
-- The language guard counts common short words, so it is a reminder, not a language detector. It reads only the message that ends a turn, and it stays off until you give it the name and words of your language. Quotes, code blocks and links are left out, so English that Claude means to write can go there.
-- The batch guard finds a batch in the transcript, and the first call of a batch is often not written there yet when its hook runs. So the guard sees the later calls of a batch, which is where a conflict shows, but in a batch of three or more a middle call can slip through. It knows edits by their file path and commits by `git commit`. Other dependencies, such as a test run next to the edit it tests, it doesn't see.
+- The language guard counts common short words, so it is a reminder, not a language detector. It reads only the message that ends a turn, and it stays off until you give it the name and words of your language. Quotes (lines that start with >), code blocks, passages in double quotation marks, file paths and links are left out, so English that Claude means to write can go there. Single quotation marks are not left out. When the human's own latest message is mostly English, the guard lets English through, but it doesn't understand a request like "write the e-mail in English" written in your language: put such a draft in a quote or a code block. The English message stays in the conversation, and the rewrite comes as a second message. The guard reads only text, so a message that Claude sends with a tool is not checked, and if Claude Code has not yet written the last message when the hook runs, the guard reads nothing and stays silent.
+- The batch guard finds a batch in the transcript, and the first call of a batch is often not written there yet when its hook runs. So the guard sees the later calls of a batch, which is where a conflict shows, but in a batch of three or more a middle call can slip through. It knows edits by their file path and commits by the `git commit` subcommand (not `--dry-run`). It doesn't see a `git add` next to an edit, a test run next to the edit it tests, or the calls of helper agents. When a transcript line carries no message id, it lets the call through. It sends a second edit to the same file in one batch back to Claude even when the two edits don't overlap, which in an ordinary coding project can feel like friction.
 - Cleanup happens only when a hook runs. If you stop using Claude Code, the buffer stays until you delete it.
 - It runs on Linux and has been tested with Python 3.11 to 3.13. It probably works on macOS. Windows is not supported yet.
 
@@ -86,7 +86,8 @@ You need Claude Code and Python 3.11 or newer. There are no other dependencies.
 
 1. Clone this repository to `~/barycenter`.
 2. Copy `barycenter.example.json` to `~/.config/barycenter/config.json`, and set at least `den` (the folder of Markdown files you keep together) and `names`. Without `timezone`, Barycenter uses your computer's own time zone.
-3. Back up `~/.claude/settings.json`, then add the hooks from `hooks.example.json` to it. If you already have hooks, add these next to them. They take effect in new sessions.
+3. Back up `~/.claude/settings.json`, then add the hooks from `hooks.example.json` to it. If you already have hooks, add these next to them. They take effect in new sessions. Hooks in `~/.claude/settings.json` run in every project, not only in the den. Each guard is optional: leave out the line of any guard you don't want, or put the guard hooks in the den's own `.claude/settings.json` so that they run only there. The batch guard is not in the example file, because it sends a second edit to the same file in one batch back to Claude. If you want it, add this to `PreToolUse`:
+   `{"matcher": "Edit|Write|NotebookEdit|Bash", "hooks": [{"type": "command", "command": "python3 -I ~/barycenter/barycenter.py guard batch", "timeout": 10}]}`
 4. Try recall by hand with a sentence that names something from your den:
    `python3 -I ~/barycenter/barycenter.py recall "Do you remember the Amiga?" --all`
 
@@ -102,8 +103,13 @@ write ~/.config/barycenter/config.json from barycenter.example.json.
 Show me what recall finds for a sentence I give you.
 Before you add any hooks, tell me that from then on every line of our
 conversations, tool output included, will be copied to ~/.barycenter.
+Explain the delete, time, language and batch guards in one sentence each,
+tell me that hooks in ~/.claude/settings.json run in every project, and
+ask me which guards I want.
 Once I approve, back up ~/.claude/settings.json and add the hooks from
-hooks.example.json, unless they are already there. Keep any other hooks.
+hooks.example.json, unless they are already there, leaving out the guards
+I didn't choose and adding the batch guard only if I chose it (see the
+README). Keep any other hooks.
 Tell me they start working in the next session.
 ```
 
@@ -146,19 +152,21 @@ All tools read one JSON file: `~/.config/barycenter/config.json`, or the path in
 | `guards.language.name` | The language you and Claude speak, for example `Finnish`. Empty turns the language guard off. | none |
 | `guards.language.words` | Short, common words of your language that are not also English words | none |
 | `guards.language.letters` | Letters that only your language uses, for example `äö` | none |
-| `guards.language.drift_name`, `guards.language.drift_words` | The language Claude drifts into, and its common short words. Remove any that are also words of your language. | English, `the`, `and`, `is` and the like |
-| `guards.batch.wait_seconds` | How long the batch guard waits for a call to appear in the transcript. A longer wait slows every edit down. | 0.15 |
+| `guards.language.drift_name`, `guards.language.drift_words` | The language Claude drifts into, and its common short words. Remove any that are also words of your language, for example `i` in Swedish or Italian, or `is` in Dutch. | English, `the`, `and`, `is` and the like |
 | `guards.language.min_words`, `guards.language.min_drift` | A message is sent back when it has at least `min_words` words and at least `min_drift` drift words, and more than twice as many drift words as words of your language | 8 and 4 |
+| `guards.batch.wait_seconds` | How long the batch guard waits for a call to appear in the transcript, at most 2 seconds. A longer wait slows every edit down. | 0.15 |
 
-Our own den speaks Finnish, and its language guard uses these settings:
+Our own den speaks Finnish, and its language guard uses these settings. They go inside `guards` in the config file, next to `delete` and `time`. A key in the wrong place is reported in `~/.barycenter/errors.log`, and the guard stays off.
 
 ```json
-"language": {
-  "name": "Finnish",
-  "letters": "äö",
-  "words": ["ja", "ei", "että", "se", "en", "olen", "olet", "sinä", "minä", "mutta", "kun", "tämä", "tuo",
-            "oli", "ovat", "myös", "vain", "jos", "niin", "nyt", "kuin", "mitä", "miten", "koska", "jo",
-            "vielä", "sitten", "kanssa", "joka", "jotta", "eikä", "ole", "voi", "saa", "kiitos"]
+"guards": {
+  "language": {
+    "name": "Finnish",
+    "letters": "äö",
+    "words": ["ja", "ei", "että", "se", "en", "olen", "olet", "sinä", "minä", "mutta", "kun", "tämä", "tuo",
+              "oli", "ovat", "myös", "vain", "jos", "niin", "nyt", "kuin", "mitä", "miten", "koska", "jo",
+              "vielä", "sitten", "kanssa", "joka", "jotta", "eikä", "ole", "voi", "saa", "kiitos"]
+  }
 }
 ```
 
@@ -169,7 +177,7 @@ To pause recall, create the file `~/.barycenter/recall/OFF`.
 - Barycenter itself sends nothing anywhere. But recall's matching lines and file names go into Claude's context, so they reach Anthropic like anything else Claude reads.
 - The buffer holds everything in your transcripts, tool output included. If a tool ever printed a password or a key, the buffer now holds a copy too.
 - Recall's index (`~/.barycenter/recall/index.json`) holds every distinct word of every file recall reads. Exclude anything you wouldn't want indexed or quoted back, such as health notes, letters written to someone else or files with secrets. Recall never opens excluded paths and never follows linked files. If the exclusion pattern is broken, recall reads nothing.
-- Recall's log keeps cue words and file names, never your messages. The guards' log (`~/.barycenter/guards.log`) keeps the first words of each command the delete guard asked about, stopped or let through with permission, the permission comment itself, each time the time guard stopped or let through, and the word counts of each message the language guard sent back.
+- Recall's log keeps cue words and file names, never your messages. The guards' log (`~/.barycenter/guards.log`) keeps the first words of each command the delete guard asked about, stopped or let through with permission, the permission comment itself, each time the time guard stopped or let through, the word counts of each message the language guard sent back, and the file path in each stop of the batch guard.
 - The state folder is readable by you only (700), and so is every file in it (600). Keep it out of version control and shared folders, and don't hand it to helper agents. Logs are moved aside when they pass 512 KB.
 
 ## Tests
@@ -192,6 +200,7 @@ The 94 tests build made-up transcripts, dens and commands in temporary folders. 
 - **The delete guard** (7 December 2026, in our own den). Our agreement says that nothing is deleted without Johannes's permission. Within one week Kettu broke it twice with a plain rm, so the rule became a hook.
 - **Barycenter 0.1** (8 December 2026). Johannes asked whether our den could be open source, and what to call it. We publish the machinery, not the den. Johannes on the name: "Kuulostaa nörttiuskottavalta, I'm in!" (the Finnish part means "Sounds nerd-credible"). Before release, a Claude Fable helper reviewed the code and README and found three blockers and twelve smaller problems. One was that a message starting with "<3" vanished from the buffer, because the code took it for a system message. All of them were fixed.
 - **Barycenter 0.2** (8 December 2026). The guards, rebuilt from our den's versions in English, with settings for other languages. The delete and time guards came first, and the language and batch guards joined them the same afternoon. Before release a Claude Fable helper reviewed them and found one blocker and twelve smaller problems. The blocker: a delete inside a one-line `if` or `for` slipped past the delete guard, and that is the form Claude uses most. Fable also suggested that the delete guard ask the human instead of trusting a comment, and that is now the default.
+- **Barycenter 0.3** (10 December 2026). The second review had covered the delete and time guards only, so a third Fable review read the language and batch guards and the whole repository as a stranger would meet it. It found one blocker: if transcript lines ever lacked a message id, the batch guard would have taken every earlier call for the same batch and stopped every later edit. Now it lets such a call through. The language guard no longer sends back English that the human wrote or asked for, or English inside quotation marks and file paths. Commits are recognised by the `git commit` subcommand instead of the word. The batch guard became optional, and the install prompt now asks which guards you want.
 
 ## Credits
 

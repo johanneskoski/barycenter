@@ -271,9 +271,9 @@ class LanguageGuardTest(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
-    def reply(self, final, active=False):
+    def reply(self, final, active=False, human='Moi! Miten vartijoiden kanssa menee?'):
         path = self.t.path('transcript.jsonl')
-        write_jsonl(path, [user('Moi! Miten vartijoiden kanssa menee?', TS, 'u1'),
+        write_jsonl(path, [user(human, TS, 'u1'),
                            assistant([text('Katson testit.'), tool('Bash', command='ls')], TS, 'a1'),
                            tool_result(TS, 'u2'), assistant([text(final)], TS, 'a2')])
         code, message, reply = guards.check_language({'transcript_path': path, 'stop_hook_active': active}, self.cfg)
@@ -296,6 +296,17 @@ class LanguageGuardTest(unittest.TestCase):
                       '🦊', 'Thanks, it is done.']:
             with self.subTest(final=final):
                 self.assertEqual(self.reply(final), '')
+
+    def test_quoted_passages_and_paths_are_not_counted(self):
+        for final in ['Valmis. Katso /home/sam/the/notes for you.md ja commit "fix the bug and add tests to it" on tehty.',
+                      'Lisäsin READMEen lauseen "This is the first version of the tool, and it is ready for you to try."',
+                      'Lisäsin lauseen “This is the first version of the tool, and it is ready for you to try.”']:
+            with self.subTest(final=final):
+                self.assertEqual(self.reply(final), '')
+
+    def test_english_that_the_human_wrote_or_asked_for_passes(self):
+        english = 'I finished the guards and all the tests pass. The language guard is next, and it is ready.'
+        self.assertEqual(self.reply(english, human='Please answer in English this time, it is for a friend of mine.'), '')
 
     def test_never_twice_in_a_row_and_off_until_set_up(self):
         english = 'I finished the guards and all the tests pass. The language guard is next, and it is ready.'
@@ -335,6 +346,30 @@ class BatchGuardTest(unittest.TestCase):
         code, message, _ = self.check('t2', 'Edit', second)
         self.assertEqual(code, 2)
         self.assertIn('/den/notes.md', message)
+
+    def test_lines_without_a_message_id_pass(self):
+        first = {'file_path': '/den/notes.md', 'old_string': 'a', 'new_string': 'b'}
+        second = {'file_path': '/den/notes.md', 'old_string': 'c', 'new_string': 'd'}
+        commit = {'command': 'git commit -am "notes"'}
+        self.write([(None, [('t1', 'Edit', first)]), (None, [('t2', 'Edit', second), ('t3', 'Bash', commit)])])
+        self.assertEqual(self.check('t2', 'Edit', second)[0], 0)
+        self.assertEqual(self.check('t3', 'Bash', commit)[0], 0)
+
+    def test_the_same_file_by_another_spelling(self):
+        first = {'file_path': '/den/notes.md', 'old_string': 'a', 'new_string': 'b'}
+        second = {'file_path': '/den/../den/notes.md', 'old_string': 'c', 'new_string': 'd'}
+        self.write([('m1', [('t1', 'Edit', first), ('t2', 'Edit', second)])])
+        self.assertEqual(self.check('t2', 'Edit', second)[0], 2)
+
+    def test_what_counts_as_a_commit(self):
+        for command in ['git commit -m "x"', 'cd /den && git commit -am "notes"', 'git -C /den commit -m x',
+                        'git -c user.name=Claude commit -m x', '/usr/bin/git commit -m x']:
+            with self.subTest(command=command):
+                self.assertTrue(guards._is_commit('Bash', {'command': command}))
+        for command in ['ls .git/hooks/pre-commit', 'git log --oneline -5  # last commit', 'git log --grep=commit',
+                        'echo "do not git commit yet"', 'git commit --dry-run', 'git show HEAD:commit.txt']:
+            with self.subTest(command=command):
+                self.assertFalse(guards._is_commit('Bash', {'command': command}))
 
     def test_a_commit_next_to_an_edit(self):
         edit = {'file_path': '/den/notes.md', 'old_string': 'a', 'new_string': 'b'}

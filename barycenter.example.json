@@ -43,6 +43,14 @@
       "time_markers": [
         "at"
       ]
+    },
+    "language": {
+      "name": "",
+      "letters": "",
+      "words": []
+    },
+    "batch": {
+      "wait_seconds": 0.15
     }
   }
 }

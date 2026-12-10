@@ -1,4 +1,5 @@
-"""Guards: PreToolUse hooks that catch two known mistakes before they happen.
+"""Guards: hooks that catch four known mistakes before they happen (delete, time and batch run before a
+tool call, language runs when Claude stops).
 
 delete  Catches shell commands that would delete files. By default it asks the human: Claude
         Code shows a permission prompt with the reason, and the human allows or denies the
@@ -38,6 +39,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
@@ -800,25 +802,38 @@ WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
 CODE_BLOCK = re.compile(r'```.*?```', re.S)
 INLINE_CODE = re.compile(r'`[^`\n]*`')
 LINK = re.compile(r'\]\([^)]*\)|https?://\S+')
+QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”|„[^”“\n]*[”“]|«[^»\n]*»')
+PATHISH = re.compile(r'\S*[/\\]\S*')
 
 
-def last_text(path, limit=2_000_000):
-    """Claude's text after the last tool result or human message: the message that ends the turn."""
+def _tail_lines(path, limit):
     with open(path, 'rb') as f:
         f.seek(0, os.SEEK_END)
         size = f.tell()
         f.seek(max(0, size - limit))
         data = f.read().decode('utf-8', errors='replace')
     lines = data.split('\n')
-    if size > limit:
-        lines = lines[1:]                # the first line starts in the middle
+    return lines[1:] if size > limit else lines      # the first line starts in the middle
+
+
+def last_human(path, limit=2_000_000):
+    """The human's latest message in the transcript, or ''."""
+    for obj in reversed(list(transcript.parse_lines(_tail_lines(path, limit)))):
+        text = transcript.human_text(obj)
+        if text:
+            return text
+    return ''
+
+
+def last_text(path, limit=2_000_000):
+    """Claude's text after the last tool result or human message: the message that ends the turn."""
     pieces = []
-    for obj in reversed(list(transcript.parse_lines(lines))):
+    for obj in reversed(list(transcript.parse_lines(_tail_lines(path, limit)))):
         if obj.get('type') == 'user':
             break
-        if obj.get('type') != 'assistant':
+        if obj.get('type') != 'assistant' or not isinstance(obj.get('message'), dict):
             continue
-        content = (obj.get('message') or {}).get('content') or []
+        content = obj['message'].get('content') or []
         if isinstance(content, str):
             content = [{'type': 'text', 'text': content}]
         for block in reversed(content):
@@ -832,6 +847,7 @@ def language_counts(text, settings):
     text = CODE_BLOCK.sub(' ', text)
     text = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('>'))
     text = LINK.sub(' ', INLINE_CODE.sub(' ', text))
+    text = PATHISH.sub(' ', QUOTED.sub(' ', text))   # quoted passages and file paths are not your own words
     words = WORD.findall(text.lower().replace('\u2019', "'"))
     own_words = {w.lower() for w in settings['words']}
     letters = settings['letters'].lower()
@@ -854,6 +870,9 @@ def check_language(data, cfg):
     drift, own, total = language_counts(last_text(path), settings)
     if total < settings['min_words'] or drift < settings['min_drift'] or drift <= 2 * own:
         return 0, '', ''
+    human_drift, human_own, _ = language_counts(last_human(path), settings)
+    if human_drift > human_own:
+        return 0, '', ''                 # the human wrote in that language, or asked for it
     name, other, human = settings['name'], settings['drift_name'], cfg['names']['human']
     _log(cfg, 'language', 'stopped', f'{other} {drift}, {name} {own}, words {total}')
     reason = (f'Language guard: your last message looks like {other} ({drift} common {other} words, {own} of '
@@ -866,17 +885,36 @@ def check_language(data, cfg):
 # ---------------------------------------------------------------- batch guard
 
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
-COMMIT = re.compile(r'\bgit\b[^\n;|&]*\bcommit\b')
+GIT_OPTIONS_WITH_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
 TAIL = 6_000_000                         # bytes from the end of the transcript; images make lines long
+MAX_WAIT = 2.0                           # seconds; the hook itself has a timeout of 10
 
 
 def _is_commit(name, tool_input):
-    return name == 'Bash' and bool(COMMIT.search(_str((tool_input or {}).get('command'))))
+    """Whether a Bash call runs git commit: the subcommand itself, not a word in a message or a path."""
+    command = _str((tool_input or {}).get('command'))
+    if name != 'Bash' or 'commit' not in command:
+        return False
+    for part in re.split(r'[;&|\n]+', command):
+        try:
+            words = shlex.split(part, comments=True)
+        except ValueError:
+            words = part.split()
+        for i, word in enumerate(words):
+            if os.path.basename(word) != 'git':
+                continue
+            j = i + 1
+            while j < len(words) and words[j].startswith('-'):
+                j += 2 if words[j] in GIT_OPTIONS_WITH_VALUE else 1
+            if j < len(words) and words[j] == 'commit' and '--dry-run' not in words[j + 1:]:
+                return True
+    return False
 
 
 def _target(tool_input):
     tool_input = tool_input or {}
-    return _str(tool_input.get('file_path')) or _str(tool_input.get('notebook_path'))
+    path = _str(tool_input.get('file_path')) or _str(tool_input.get('notebook_path'))
+    return os.path.normpath(path) if path else ''
 
 
 def _tail(path):
@@ -918,8 +956,8 @@ def earlier_in_batch(path, call_id, wait):
         data = _tail(path)
     calls = _calls(data)
     own = next((c for c in calls if c[1] == call_id), None)
-    if own is None:
-        return None
+    if own is None or not isinstance(own[0], str) or not own[0]:
+        return None                      # without a message id the batch can't be known: pass, never block
     earlier = []
     for message_id, other_id, name, tool_input in calls:
         if other_id == call_id:
@@ -950,7 +988,7 @@ def check_batch(data, cfg):
     path, call_id = data.get('transcript_path'), data.get('tool_use_id')
     if not isinstance(path, str) or not os.path.isfile(path) or not isinstance(call_id, str) or not call_id:
         return 0, '', ''
-    earlier = earlier_in_batch(path, call_id, float(cfg['guards']['batch']['wait_seconds']))
+    earlier = earlier_in_batch(path, call_id, min(float(cfg['guards']['batch']['wait_seconds']), MAX_WAIT))
     problem = batch_problem(name, tool_input, earlier) if earlier else None
     if not problem:
         return 0, '', ''
